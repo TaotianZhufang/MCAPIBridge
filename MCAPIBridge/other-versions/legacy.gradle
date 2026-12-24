@@ -1,0 +1,42 @@
+// Preserve the original Yarn projects and original play packet IDs. Use the same
+// listener, validation, audio state machine and resource schemas as the versioned ports.
+def shared = tasks.register('prepareLegacyBridge', Sync) {
+    from('../other-versions/common/java') { include 'org/taskchou/mcapibridge/protocol/**' }
+    from('../other-versions/legacy/java')
+    into(layout.buildDirectory.dir('generated/bridge/main'))
+}
+sourceSets.main.java.srcDir(shared)
+tasks.withType(JavaCompile).configureEach { options.incremental = false }
+def sharedClient = tasks.register('prepareLegacyPlayback', Sync) {
+    from('../other-versions/common/java') { include 'org/taskchou/mcapibridge/client/Playback.java' }
+    from('../other-versions/legacy/client/java')
+    into(layout.buildDirectory.dir('generated/bridge/client'))
+}
+sourceSets.client.java.srcDir(sharedClient)
+sourceSets.main.resources.exclude('assets/**', 'data/**', 'pack.mcmeta')
+def numbers = project.minecraft_version.tokenize('.').collect { it as int }
+ext.bridgeAssets = [base: file('..'), number: numbers[0] * 10000 + numbers[1] * 100 + numbers[2], loader: 'fabric']
+apply from: '../other-versions/resources.gradle'
+
+jar {
+    manifest { attributes('Implementation-Version': project.version) }
+    from('../../LICENSE')
+}
+remapJar { archiveClassifier = 'legacy' }
+
+sourceSets.create('bridgeTest') {
+    java.srcDir '../other-versions/test/java'
+    java.include 'org/taskchou/mcapibridge/protocol/**'
+    java.srcDir '../other-versions/legacy/test'
+    compileClasspath = sourceSets.main.output
+    runtimeClasspath = output + sourceSets.main.output
+}
+
+['ProtocolTest', 'LegacyTest'].each { name ->
+    def testTask = tasks.register(name.uncapitalize(), JavaExec) {
+        group = 'verification'
+        classpath = sourceSets.bridgeTest.runtimeClasspath
+        mainClass = "org.taskchou.mcapibridge.protocol.$name"
+    }
+    check.dependsOn testTask
+}

@@ -15,6 +15,9 @@ public record ScreenFramePayload(int screenId, byte[] imageData, long timestamp)
             int id = buf.readInt();
             long ts = buf.readLong();
             int len = buf.readInt();
+            if (len <= 0 || len > 1024 * 1024 || len > buf.readableBytes()) {
+                throw new IllegalArgumentException("Invalid screen frame size");
+            }
             byte[] data = new byte[len];
             buf.readBytes(data);
             return new ScreenFramePayload(id, data, ts);

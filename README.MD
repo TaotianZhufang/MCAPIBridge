@@ -1,6 +1,8 @@
 # MCAPIBridge
 
-**MCAPIBridge** is a powerful Fabric mod for Minecraft that establishes a real-time TCP socket connection between the game and external scripts (Python, etc.). It exposes a comprehensive API allowing programmatic control over the world, entities, and player states, acting as a programmable interface for Minecraft.
+#### English | [简体中文](README_zh_CN.MD) | [繁體中文（香港）](README_zh_HK.MD) | [繁體中文（台灣）](README_zh_TW.MD) | [日本語](README_ja_JP.MD) | [한국어](README_ko_KR.MD)
+
+**MCAPIBridge** is a powerful Fabric and Forge mod for Minecraft that establishes a real-time TCP socket connection between the game and external scripts (Python, etc.). It exposes a comprehensive API allowing programmatic control over the world, entities, and player states, acting as a programmable interface for Minecraft.
 
 *Inspired by the classic **[Minecraft Pi Protocol (MCPI)](https://github.com/martinohanlon/mcpi)** and the **[RaspberryJuice](https://github.com/zhuowei/RaspberryJuice)** plugin.*
 
@@ -9,8 +11,8 @@
 ## ⚡ Core Capabilities
 
 ### 🔌 Socket Server
-*   **Port 4711**: Opens a local TCP server listening for text-based commands.
-*   **Protocol**: Robust line-based protocol compatible with any programming language.
+*   **Port 4711**: Opens a TCP server listening for text-based commands.
+*   **Protocol**: Robust line-based protocol compatible with any programming language. Screens also support binary image frames.
 *   **Multi-Client**: Supports multiple concurrent script connections via multithreading.
 
 ### 🌍 World & Dimension Control
@@ -55,8 +57,8 @@
 
 ### 🖥️ Custom Screen System
 *   **Dynamic Web Screen**: A new custom block `mcapibridge:screen` that can display real-time images or video streams controlled by scripts.
-*   **Seamless Tiling**: Automatically merges adjacent screen blocks into a single large display, perfect for video walls or billboards.
-*   **High Performance**: Uses client-side texture rendering and JPG/PNG streaming for smooth 30 FPS playback. Recommend JPG streaming.
+*   **Seamless Tiling**: Automatically merges adjacent screen blocks facing the same way in a rectangle into a single large display, perfect for video walls or billboards.
+*   **High Performance**: The client renders JPG or PNG frames as textures. Send the image bytes directly, with automatic Base64 fallback on older versions. JPG is recommended for video.
 *   **Interactive Configuration**: Right-click screen blocks to easily configure IDs and layout without commands.
 *   **Crafting Recipe**:
     ```
@@ -68,12 +70,12 @@
 ### ⚡ Physical IO System
 *   **IO Port Block**: A specialized block `mcapibridge:io` that bridges Minecraft Redstone with external hardware/scripts.
 *   **Input Mode**: Scripts sends signals -> Block emits Redstone power (0-15).
-*   **Output Mode**: Block detects Redstone power -> Sends events to scripts.
+*   **Output Mode**: Block detects Redstone power -> Sends events to scripts. Scripts can poll IO events separately.
 *   **Real-time Interaction**: Perfect for controlling smart home devices from Minecraft or visualizing sensor data in-game.
 *   **Crafting Recipe**:
     ```
     I R I   (Iron Ingot, Redstone, Iron Ingot)
-    S S S   (Stone)
+    S S S   (Cobblestone in 1.14–1.15, stone tool materials from 1.16)
     ```
 
 ### 📦 Deep Data Access (NBT)
@@ -85,6 +87,8 @@
 ## Install
 #### [Modrinth](https://modrinth.com/mod/mcapibridge)
 
+Choose the JAR for your Minecraft version and loader. Install it in the `mods` folder. Use the same build on the server and client. Fabric builds from 1.17 onward also need Fabric API.
+
 ## ⚠️ Security Warning
 
 This mod opens **Port 4711** and grants **Full Administrative (OP) Permissions** to any program that connects to it.
@@ -93,23 +97,28 @@ This mod opens **Port 4711** and grants **Full Administrative (OP) Permissions**
 *   It is designed for single-player, LAN, or private server use only.
 
 ## Bridges
-#### [Python Library](https://github.com/TaotianZhufang/MCAPIBridge/blob/main/Bridges/Python/README.MD)
+#### [Python Library](Bridges/Python/README.MD)
 
-#### [Python Examples](https://github.com/TaotianZhufang/MCAPIBridge/tree/main/Bridges/Example/Python)
+#### [Python Examples](Bridges/Example/Python)
 
-#### [C# Library](https://github.com/TaotianZhufang/MCAPIBridge/blob/main/Bridges/CSharp/README.MD)
+#### [C# Library](Bridges/CSharp/README.MD)
 
-#### [C# Examples](https://github.com/TaotianZhufang/MCAPIBridge/tree/main/Bridges/Example/CSharp/README.MD)
+#### [C# Examples](Bridges/Example/CSharp/README.MD)
 
-#### [Dart Library](https://github.com/TaotianZhufang/MCAPIBridge/blob/main/Bridges/Dart/README.md)
+#### [Dart Library](Bridges/Dart/README.md)
 
-#### [Dart Examples](https://github.com/TaotianZhufang/MCAPIBridge/tree/main/Bridges/Example/Dart/README.MD)
+#### [Dart Examples](Bridges/Example/Dart/README.MD)
 
 *More languages will be supported in the future.*
 
 ---
 
 ## 📋 Update Log
+
+#### Beta-1.0.2
+*   **Version Support**　Added Fabric and Forge builds from Minecraft 1.14 to 26.4.1. The first Forge build targets 1.14.2.
+*   **Screen System**　Added binary frames with automatic Base64 fallback. Python example 28 uses FFmpeg and FFprobe for video playback.
+*   **IO System**　Added independent IO polling so scripts can read redstone changes without consuming clicks.
 
 #### 2/24/2026
 *   Add Dart support

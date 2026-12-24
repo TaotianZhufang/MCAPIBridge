@@ -6,9 +6,29 @@ pluginManagement {
     }
 }
 
+plugins {
+    id 'org.gradle.toolchains.foojay-resolver-convention' version '1.0.0'
+}
+
 rootProject.name = 'MCAPIBridge'
-include('fabric-1.20.1')
-include('fabric-1.20.4')
-include('fabric-1.20.6')
-include('fabric-1.21.1')
-include('fabric-1.21.4')
+
+// Keep the original multi-project build available. Each port uses its own
+// mapping namespace and loader plugin, so select just one per Gradle invocation.
+def target = providers.gradleProperty('target').orNull
+def legacy = ['1.20.1', '1.20.4', '1.20.6', '1.21.1', '1.21.4'].collect { "fabric-$it".toString() }
+if (!target || providers.gradleProperty('legacy').isPresent()) {
+    if (target && !(target in legacy)) throw new GradleException("No legacy project for $target")
+    (target ? [target] : legacy).each { include(it) }
+} else {
+    def parts = target.split('-', 2)
+    def versions = new groovy.json.JsonSlurper().parse(file('other-versions/versions.json'))
+    def base = parts.length == 2 ? versions[parts[1]] : null
+    if (base == null || !(parts[0] in ['forge', 'fabric']) || !base[parts[0]]) {
+        throw new GradleException("Unsupported -Ptarget=$target. See other-versions/versions.json and ../README.MD.")
+    }
+    def (loader, mc) = parts
+    gradle.ext.port = base + [loader: loader, mc: mc, target: target]
+    rootProject.name = "mcapibridge-$target"
+    rootProject.buildFileName = base.java == 8 ? 'other-versions/classic.gradle' : loader == 'forge' ? 'other-versions/forge.gradle' :
+            (base.java == 25 ? 'other-versions/fabric.gradle' : 'other-versions/fabric-remap.gradle')
+}

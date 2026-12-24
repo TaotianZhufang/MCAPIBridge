@@ -1,0 +1,179 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+def t = gradle.port
+group = 'org.taskchou.mcapibridge'
+// Both loaders share the in-game version. Release filenames always identify the loader.
+version = t.mc + '-' + providers.gradleProperty('bridgeVersion').get()
+ext.fabricLoader = '0.20.1'
+layout.buildDirectory = layout.projectDirectory.dir("build/$t.target")
+base.archivesName = "mcapibridge-$t.loader"
+// Build pre-17 releases with a supported compiler and restrict their bytecode and JDK API.
+java.toolchain.languageVersion = JavaLanguageVersion.of(Math.max(17, t.java as int))
+
+tasks.withType(JavaCompile).configureEach {
+    if (t.java < 17 && name == 'compileJava') options.release.set(t.java as int)
+    // Each port has a distinct generated adapter set. Avoid carrying obsolete inner
+    // classes over when switching mappings or changing the selected target.
+    options.incremental = false
+    options.encoding = 'UTF-8'
+    options.compilerArgs.addAll(['-Xmaxerrs', '250'])
+}
+
+// The same source tree is compiled once per target. Compile-time switches avoid linking
+// newer Minecraft or loader APIs on older clients and dedicated servers.
+def versionNumber = { String version ->
+    def v = version.tokenize('.').collect { it as int }
+    v[0] * 10000 + v[1] * 100 + (v.size() == 3 ? v[2] : 0)
+}
+def mc = versionNumber(t.mc)
+// NativeImage has a public getPointer() starting with 1.21.5.
+ext.needsPixelAccess = mc < 12105
+ext.pixelWidener = mc < 11700 ? 'other-versions/fabric/classic.accesswidener' :
+        mc >= 11900 && mc < 11903 ? 'other-versions/fabric/renderer.accesswidener' :
+        mc < 12000 ? 'other-versions/fabric/old.accesswidener' : 'other-versions/fabric/mcapibridge.accesswidener'
+ext.pixelTransformer = mc < 11700 ? 'other-versions/forge/classic.cfg' :
+        mc < 12000 ? 'other-versions/forge/old-srg.cfg' :
+        t.java <= 17 ? 'other-versions/forge/pixels-srg.cfg' : 'other-versions/forge/pixels-named.cfg'
+def adapters = tasks.register('prepareAdapters', Sync) {
+    inputs.property('target', t.target)
+    from('other-versions/common/java', 'other-versions/compat/java')
+    if (t.java == 8) from("other-versions/classic/$t.loader/java")
+    else from("other-versions/$t.loader/java")
+    into(layout.buildDirectory.dir('generated/adapters'))
+    filteringCharset = 'UTF-8'
+    eachFile { details ->
+        def levels = [true]
+        details.filter { String line ->
+            def directive = line.trim()
+            if (directive.startsWith('// #if ')) {
+                def test = directive.substring(7) =~ /^(>=|<|==)([0-9.]+)$/
+                if (!test.matches()) throw new GradleException("Bad version directive in $details.path")
+                def bound = versionNumber(test.group(2))
+                levels.add(test.group(1) == '>=' ? mc >= bound : test.group(1) == '<' ? mc < bound : mc == bound)
+            } else if (directive == '// #else') {
+                levels[-1] = !levels[-1]
+            } else if (directive == '// #endif') {
+                levels.removeLast()
+            } else if (levels.every()) {
+                // Straight renames across Mojang mappings. Behavioral changes stay in Java.
+                if (mc < 12000) line = line.replace('.level()', '.level')
+                if (mc < 11903) {
+                    line = line.replace('net.minecraft.core.registries.BuiltInRegistries', 'net.minecraft.core.Registry')
+                               .replace('BuiltInRegistries.', 'Registry.')
+                }
+                if (mc < 11900) {
+                    line = line.replace('Component.literal(', 'new net.minecraft.network.chat.TextComponent(')
+                               .replace('Component.translatable(', 'new net.minecraft.network.chat.TranslatableComponent(')
+                               .replace('Component.empty()', 'net.minecraft.network.chat.TextComponent.EMPTY')
+                }
+                if (mc < 11700) {
+                    line = line.replace('addRenderableWidget(', 'addButton(')
+                               .replace('p.getAbilities()', 'p.abilities')
+                               .replace('p.getInventory()', 'p.inventory')
+                    if (line =~ /\brecord \w+\(/) line = line.replaceFirst(/^( *)/, '$1@com.github.bsideup.jabel.Desugar ')
+                }
+                if (mc < 11802) {
+                    line = line.replace('org.slf4j.LoggerFactory', 'org.apache.logging.log4j.LogManager')
+                               .replace('org.slf4j.Logger', 'org.apache.logging.log4j.Logger')
+                               .replace('LoggerFactory.getLogger', 'LogManager.getLogger')
+                }
+                return line
+            }
+            return null
+        }
+    }
+}
+
+sourceSets.main {
+    java.srcDirs = [adapters]
+    resources.srcDirs = ["other-versions/$t.loader/resources"]
+}
+sourceSets.create('bridgeTest') {
+    java.srcDir 'other-versions/test/java'
+    if (mc < 11800) java.srcDir 'other-versions/test/legacy'
+    compileClasspath = sourceSets.main.output + sourceSets.main.compileClasspath
+    runtimeClasspath = output + sourceSets.main.output
+}
+
+def checks = tasks.register('protocolTest', JavaExec) {
+    group = 'verification'
+    description = 'Run the local multi-client socket and wire format regression tests.'
+    classpath = sourceSets.bridgeTest.runtimeClasspath
+    mainClass = 'org.taskchou.mcapibridge.protocol.ProtocolTest'
+}
+def packetChecks = tasks.register('packetTest', JavaExec) {
+    group = 'verification'
+    description = 'Check the play packet codecs with the selected Minecraft version.'
+    classpath = sourceSets.bridgeTest.runtimeClasspath + sourceSets.main.compileClasspath
+    mainClass = mc < 11800 ? 'org.taskchou.mcapibridge.DeviceStateTest' : 'org.taskchou.mcapibridge.PacketTest'
+    workingDir = layout.buildDirectory.get().asFile
+}
+check.dependsOn checks, packetChecks
+
+ext.bridgeAssets = [base: projectDir, number: mc, loader: t.loader]
+apply from: 'other-versions/resources.gradle'
+def params = [modVersion: version, minecraft: t.mc, javaVersion: t.java,
+              forgeVersion: t.forge ?: '', forgeMajor: t.forge?.tokenize('.')?.first() ?: '',
+              fabricLoader: fabricLoader, fabricApi: t.fabric ?: '']
+processResources {
+    filteringCharset = 'UTF-8'
+    inputs.properties(params + [pack: t.pack, packMinor: t.packMinor ?: 0, loader: t.loader])
+    filesMatching(['fabric.mod.json', 'META-INF/mods.toml']) { expand(params) }
+
+    if (needsPixelAccess) {
+        if (t.loader == 'forge') {
+            from(pixelTransformer) {
+                into 'META-INF'
+                rename { 'accesstransformer.cfg' }
+            }
+        } else from(pixelWidener) { rename { 'mcapibridge.accesswidener' } }
+    }
+
+    doLast {
+        def json = { path, data ->
+            File dest = new File(destinationDir, path)
+            dest.parentFile.mkdirs()
+            dest.setText(JsonOutput.prettyPrint(JsonOutput.toJson(data)) + '\n', 'UTF-8')
+        }
+        if (t.loader == 'forge') {
+            def pack = [description: "MCAPIBridge $t.mc"]
+            if (mc < 12109) pack.pack_format = t.pack
+            else {
+                pack.min_format = t.packMinor ? [t.pack, t.packMinor] : t.pack
+                pack.max_format = t.pack
+            }
+            json('pack.mcmeta', [pack: pack])
+        } else {
+            if (mc < 11700) json('pack.mcmeta', [pack: [description: "MCAPIBridge $t.mc", pack_format: t.pack]])
+            else new File(destinationDir, 'pack.mcmeta').delete()
+            if (needsPixelAccess) {
+                def metadata = new JsonSlurper().parse(new File(destinationDir, 'fabric.mod.json'))
+                if (mc < 11700) {
+                    metadata.depends.remove('fabric-api')
+                    metadata.mixins = ['mcapibridge.classic.json']
+                    json('mcapibridge.classic.json', [required: true, minVersion: '0.8',
+                            'package': 'org.taskchou.mcapibridge.mixin', compatibilityLevel: 'JAVA_8',
+                            mixins: ['ServerMixin', 'ServerPacketsMixin', 'PackMixin'],
+                            client: ['ClientMixin', 'ClientPacketsMixin', 'OptionsMixin'],
+                            injectors: [defaultRequire: 1]])
+                } else if (mc < 11802 || mc == 11900 || mc == 11901) {
+                    metadata.depends.fabric = metadata.depends.remove('fabric-api')
+                }
+                if (mc >= 11700 && mc < 11902) {
+                    metadata.mixins = ['mcapibridge.chat.json']
+                    json('mcapibridge.chat.json', [required: true, minVersion: '0.8',
+                            'package': 'org.taskchou.mcapibridge.mixin', compatibilityLevel: 'JAVA_16',
+                            mixins: ['ChatMixin'], injectors: [defaultRequire: 1]])
+                }
+                metadata.accessWidener = 'mcapibridge.accesswidener'
+                json('fabric.mod.json', metadata)
+            }
+        }
+    }
+}
+
+jar {
+    from('../LICENSE')
+    manifest { attributes('Implementation-Version': project.version) }
+}

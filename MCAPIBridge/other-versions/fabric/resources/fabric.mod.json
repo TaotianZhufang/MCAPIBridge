@@ -1,0 +1,20 @@
+{
+  "schemaVersion": 1,
+  "id": "mcapibridge",
+  "version": "${modVersion}",
+  "name": "MCAPIBridge",
+  "description": "A cross-platform API for most programming language",
+  "authors": [],
+  "license": "MIT",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["org.taskchou.mcapibridge.FabricBridge"],
+    "client": ["org.taskchou.mcapibridge.client.FabricClient"]
+  },
+  "depends": {
+    "minecraft": "${minecraft}",
+    "fabricloader": ">=${fabricLoader}",
+    "fabric-api": ">=${fabricApi}",
+    "java": ">=${javaVersion}"
+  }
+}

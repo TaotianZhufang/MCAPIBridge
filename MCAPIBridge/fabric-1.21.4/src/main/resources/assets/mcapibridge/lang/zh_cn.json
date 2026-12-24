@@ -1,4 +1,4 @@
-﻿{
+{
   "item.mcapibridge.screen": "自定义屏幕",
   "block.mcapibridge.screen.desc": "可通过脚本控制显示图片或视频。",
   "mcapibridge.options.customAudioVolume": "MCAPIBridge 音量",
@@ -19,8 +19,8 @@
   "mcapibridge.msg.welcome.2":"使用桥接语言(如Python)来控制游戏",
   "mcapibridge.msg.welcome.3":"§a连接到服务端IP，端口为4711",
 
-  "mcapibridge.msg.config.success": "§a屏幕配置成功！尺寸: §a%d§ax%d§a ID: %d",
-  "mcapibridge.msg.config.error.shape": "§c配置失败：形状不规则 (检测到 §c%d§c，需要 §c%d)",
+  "mcapibridge.msg.config.success": "§a屏幕配置成功！尺寸: §a%s§ax%s§a ID: %s",
+  "mcapibridge.msg.config.error.shape": "§c配置失败：形状不规则 (检测到 §c%s§c，需要 §c%s)",
   "mcapibridge.options.audioSync": "音频同步延迟",
 
   "item.mcapibridge.io": "IO 端口",
@@ -34,7 +34,13 @@
   "mcapibridge.gui.io.button.save": "保存",
   "mcapibridge.gui.io.error.nan": "ID 必须为数字",
 
-  "mcapibridge.msg.io.success": "§aIO 配置成功: ID %d",
-  "mcapibridge.msg.io.switch": "IO 模式切换: %s §7(ID: %d)",
-  "mcapibridge.msg.io.info": "§e当前 IO ID: §f%d  "
+  "mcapibridge.msg.io.success": "§aIO 配置成功: ID %s",
+  "mcapibridge.msg.io.switch": "IO 模式切换: %s §7(ID: %s)",
+  "mcapibridge.msg.io.info": "§e当前 IO ID: §f%s  ",
+  "block.mcapibridge.screen": "自定义屏幕",
+  "block.mcapibridge.io": "IO 端口",
+  "mcapibridge.options.volumeValue": "%s：%s%%",
+  "mcapibridge.options.offsetValue": "%s：%s 秒",
+  "key.category.mcapibridge.macros": "MCAPIBridge",
+  "mcapibridge.msg.config.error.size": "§c每面屏幕最多包含 %s 个方块。"
 }

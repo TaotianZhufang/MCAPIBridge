@@ -1,0 +1,161 @@
+import groovy.json.JsonSlurper
+import java.security.MessageDigest
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+plugins { id 'java' }
+apply from: 'other-versions/common.gradle'
+
+def t = gradle.port
+def isForge = t.loader == 'forge'
+def pins = new JsonSlurper().parse(file('other-versions/classic/inputs.json'))
+def pin = pins[t.mc]
+def reference = pin.names ? t.mc : '1.14.4'
+def cache = new File(gradle.gradleUserHomeDir, "caches/mcapibridge/clients")
+def generated = layout.buildDirectory.dir('classic').get().asFile
+def mappings = new File(generated, 'names.tiny')
+def gameJar = new File(generated, 'game-named.jar')
+def forgeJar = new File(generated, 'forge-named.jar')
+def remapped = new File(generated, 'mod-runtime.jar')
+def plugin = 'com.github.bsideup.jabel:jabel-javac-plugin:1.0.0'
+
+repositories {
+    maven {
+        url = 'https://maven.fabricmc.net/'
+        content { includeGroup 'net.fabricmc' }
+    }
+    maven {
+        url = 'https://maven.minecraftforge.net/'
+        content { includeGroup 'de.oceanlabs.mcp'; includeGroup 'net.minecraftforge' }
+        metadataSources { artifact() }
+    }
+    maven {
+        url = 'https://libraries.minecraft.net/'
+        content { includeGroup 'com.mojang' }
+        metadataSources { artifact() }
+    }
+    mavenCentral()
+}
+
+sourceSets.create('classicTools') { java.srcDir 'other-versions/classic/tools' }
+configurations {
+    intermediary
+    referenceIntermediary
+    forgeBinary
+    srgMappings
+    desugarAgent
+    bridgeTestAnnotationProcessor.extendsFrom annotationProcessor
+}
+
+dependencies {
+    classicToolsImplementation 'net.fabricmc:tiny-remapper:0.11.2:fat@jar'
+    intermediary "net.fabricmc:intermediary:$t.mc:v2@jar"
+    referenceIntermediary "net.fabricmc:intermediary:$reference:v2@jar"
+    compileOnly files(gameJar)
+    compileOnly(plugin + '@jar')
+    annotationProcessor plugin
+    desugarAgent 'net.bytebuddy:byte-buddy-agent:1.12.18@jar'
+    // Match the original launcher libraries. No game or loader code is packaged.
+    [
+        'com.mojang:brigadier:1.0.17', "com.mojang:datafixerupper:$pin.dfu",
+        'com.mojang:authlib:1.5.25', 'com.google.guava:guava:21.0', 'com.google.code.gson:gson:2.8.0',
+        'io.netty:netty-all:4.1.25.Final', 'it.unimi.dsi:fastutil:8.2.1', 'org.apache.commons:commons-lang3:3.5',
+        'org.apache.logging.log4j:log4j-api:2.17.2', 'org.apache.logging.log4j:log4j-core:2.17.2',
+        'net.java.dev.jna:jna:4.4.0', 'org.lwjgl:lwjgl:3.2.2', 'org.lwjgl:lwjgl-stb:3.2.2',
+        'org.lwjgl:lwjgl-glfw:3.2.2', 'org.lwjgl:lwjgl-openal:3.2.2', 'org.lwjgl:lwjgl-opengl:3.2.2'
+    ].each { dep -> compileOnly(dep.toString() + '@jar') }
+    if (isForge) {
+        srgMappings "de.oceanlabs.mcp:mcp_config:$pin.mcp@zip"
+        forgeBinary "net.minecraftforge:forge:$t.mc-$t.forge:universal@jar"
+        compileOnly files(forgeJar)
+        compileOnly "net.minecraftforge:eventbus:$pin.events@jar"
+    } else {
+        compileOnly "net.fabricmc:fabric-loader:$fabricLoader@jar"
+        compileOnly 'net.fabricmc:sponge-mixin:0.16.5+mixin.0.8.7@jar'
+    }
+}
+
+// The paths and SHA-1 values come from Mojang's version_manifest_v2. These are local
+// compile inputs only. Validate cached and downloaded files before using them.
+def mojangInput = { String name, String sha ->
+    def dest = new File(cache, "$sha/$name")
+    def downloadTask = tasks.register('fetch' + name.tokenize('.').last().capitalize()) {
+        inputs.property('sha1', sha)
+        outputs.file(dest)
+        doLast {
+            def hash = { File f -> MessageDigest.getInstance('SHA-1').digest(f.bytes).encodeHex().toString() }
+            if (dest.isFile() && hash(dest) == sha) return
+            if (gradle.startParameter.offline) throw new GradleException("Missing verified input: $dest")
+            dest.parentFile.mkdirs()
+            def tmp = File.createTempFile('mcapibridge-', '.part', dest.parentFile)
+            try {
+                def conn = new URI("https://piston-data.mojang.com/v1/objects/$sha/$name").toURL().openConnection()
+                conn.connectTimeout = 20000
+                conn.readTimeout = 120000
+                conn.inputStream.withCloseable { input -> tmp.withOutputStream { it << input } }
+                if (hash(tmp) != sha) throw new GradleException("Unexpected checksum for $name")
+                Files.move(tmp.toPath(), dest.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            } finally {
+                tmp.delete()
+            }
+        }
+    }
+    [file: dest, task: downloadTask]
+}
+def client = mojangInput('client.jar', pin.client)
+def names = mojangInput('client.txt', pins[reference].names)
+def prepare = tasks.register('prepareClassic', JavaExec) {
+    dependsOn client.task, names.task
+    inputs.files(client.file, names.file, configurations.intermediary, configurations.referenceIntermediary,
+            configurations.srgMappings, configurations.forgeBinary)
+    outputs.files(gameJar, mappings)
+    if (isForge) outputs.file(forgeJar)
+    classpath = sourceSets.classicTools.runtimeClasspath
+    mainClass = 'ClassicMapper'
+    maxHeapSize = '2G'
+    doFirst {
+        args 'prepare', mappings, client.file, configurations.intermediary.singleFile, names.file,
+                configurations.referenceIntermediary.singleFile, gameJar
+        if (isForge) args configurations.srgMappings.singleFile, configurations.forgeBinary.singleFile, forgeJar
+    }
+}
+
+// Use a separate JDK 17 compiler process. --release 8 prevents accidental JDK 9+
+// calls. Jabel lowers Java syntax at build time, with no extra mod dependency.
+tasks.withType(JavaCompile).matching { it.name in ['compileJava', 'compileBridgeTestJava'] }.configureEach {
+    dependsOn prepare
+    options.release.set(8)
+    options.fork = true
+    options.forkOptions.jvmArgs.add('-javaagent:' + configurations.desugarAgent.singleFile.absolutePath)
+    options.compilerArgs.addAll(['-proc:none', '-Xplugin:jabel'])
+}
+[tasks.named('protocolTest'), tasks.named('packetTest')].each { task ->
+    task.configure { javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(8) } }
+}
+
+def rename = tasks.register('remapClassicClasses', JavaExec) {
+    dependsOn compileJava
+    inputs.files(sourceSets.main.output.classesDirs, mappings, gameJar)
+    if (isForge) inputs.file(forgeJar)
+    outputs.file(remapped)
+    classpath = sourceSets.classicTools.runtimeClasspath
+    mainClass = 'ClassicMapper'
+    doFirst {
+        args 'release', sourceSets.main.output.classesDirs.singleFile, remapped, mappings,
+                isForge ? 'srg' : 'intermediary', gameJar
+        if (isForge) args forgeJar
+    }
+}
+jar { archiveClassifier = 'unobfuscated' }
+def ship = tasks.register('remapClassicJar', Jar) {
+    dependsOn rename, processResources
+    archiveClassifier = ''
+    from { zipTree(remapped) }
+    from sourceSets.main.output.resourcesDir
+    from('../LICENSE')
+    manifest {
+        attributes('Implementation-Version': project.version)
+        if (isForge) attributes('FMLAT': 'accesstransformer.cfg')
+    }
+}
+assemble.dependsOn ship

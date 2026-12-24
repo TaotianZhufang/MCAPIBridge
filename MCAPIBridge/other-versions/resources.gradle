@@ -1,0 +1,44 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+// Convert the same checked-in recipes, lang files and models for all builds.
+def t = project.ext.bridgeAssets
+def mc = t.number
+def assetsDir = new File(t.base, 'fabric-1.21.4/src/main/resources')
+processResources {
+    inputs.properties([bridgeAssets: mc, loader: t.loader])
+    from(assetsDir) {
+        include 'assets/**'
+        if (mc < 12104) exclude 'assets/mcapibridge/items/**'
+        filesMatching('**/*.json') { filter { it.replace('\uFEFF', '') } }
+    }
+    if (mc < 12104) {
+        from(new File(t.base, 'fabric-1.20.1/src/main/resources')) {
+            include 'assets/mcapibridge/models/item/**'
+            filter { it.replace('\uFEFF', '') }
+        }
+    }
+    inputs.dir(new File(assetsDir, 'data/mcapibridge/recipes'))
+    doLast {
+        def json = { path, data ->
+            File dest = new File(destinationDir, path)
+            dest.parentFile.mkdirs()
+            dest.setText(JsonOutput.prettyPrint(JsonOutput.toJson(data)) + '\n', 'UTF-8')
+        }
+        ['screen', 'io'].each { name ->
+            def file = new File(assetsDir, "data/mcapibridge/recipes/${name}.json")
+            def recipe = new JsonSlurper().parseText(file.getText('UTF-8').replace('\uFEFF', ''))
+            // The stone_tool_materials tag first exists in 1.16.
+            if (mc < 11600 && name == 'io') recipe.key.S = [item: 'minecraft:cobblestone']
+            if (mc < 12005) recipe.result.item = recipe.result.remove('id')
+            if (mc >= 12102) recipe.key = recipe.key.collectEntries { k, v -> [(k): v.item ?: "#$v.tag"] }
+            def folder = mc >= 12100 ? 'recipe' : 'recipes'
+            json("data/mcapibridge/$folder/${name}.json", recipe)
+            folder = mc >= 12100 ? 'loot_table' : 'loot_tables'
+            json("data/mcapibridge/$folder/blocks/${name}.json", [
+                type: 'minecraft:block', pools: [[*:((mc < 11700 && t.loader == 'forge') ? [name: 'main'] : [:]), rolls: 1,
+                    entries: [[type: 'minecraft:item', name: "mcapibridge:$name"]],
+                    conditions: [[condition: 'minecraft:survives_explosion']]]]])
+        }
+    }
+}

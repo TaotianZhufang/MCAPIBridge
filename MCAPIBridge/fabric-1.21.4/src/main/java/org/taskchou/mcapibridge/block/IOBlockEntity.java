@@ -32,7 +32,7 @@ public class IOBlockEntity extends BlockEntity {
         super.readNbt(nbt, registryLookup);
         channelId = nbt.getInt("Channel");
         isOutputMode = nbt.getBoolean("Mode");
-        power = nbt.getInt("Power");
+        power = Math.max(0, Math.min(15, nbt.getInt("Power")));
     }
 
     @Override

@@ -24,6 +24,7 @@ config/
 
 # Jar
 *.jar
+!MCAPIBridge/gradle/wrapper/gradle-wrapper.jar
 
 # Py
 dist/

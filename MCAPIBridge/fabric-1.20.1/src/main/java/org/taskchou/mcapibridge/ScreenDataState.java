@@ -41,7 +41,7 @@ public class ScreenDataState extends PersistentState {
                     (existing.y - pos.y)*(existing.y - pos.y) +
                     (existing.z - pos.z)*(existing.z - pos.z);
 
-            if (distSq < 1.0) return;
+            if (distSq < 1.0e-6) return;
         }
 
         list.add(new ScreenLocation(pos.x, pos.y, pos.z, dimension));

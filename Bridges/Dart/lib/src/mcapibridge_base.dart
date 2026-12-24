@@ -88,7 +88,8 @@ class PlayerPos extends Vec3 {
   /// Returns a position [distance] blocks ahead of the player's view.
   Vec3 forward(double distance) {
     final dir = direction;
-    return Vec3(x + dir.x * distance, y + dir.y * distance, z + dir.z * distance);
+    return Vec3(
+        x + dir.x * distance, y + dir.y * distance, z + dir.z * distance);
   }
 
   @override
@@ -172,8 +173,7 @@ class ScreenLocation {
       [this.dimension = 'minecraft:overworld']);
 
   @override
-  String toString() =>
-      'Loc(${x.toStringAsFixed(1)}, ${y.toStringAsFixed(1)}, '
+  String toString() => 'Loc(${x.toStringAsFixed(1)}, ${y.toStringAsFixed(1)}, '
       '${z.toStringAsFixed(1)}, $dimension)';
 }
 
@@ -200,7 +200,7 @@ class IOManager {
   final Minecraft _mc;
   IOManager._(this._mc);
 
-  /// Writes a signal value to an IO channel.
+  /// Powers Input blocks on this channel (script to game).
   ///
   /// [channelId] is the IO channel ID.
   /// [value] can be a [bool] (true=15, false=0) or [int] (0-15).
@@ -216,11 +216,27 @@ class IOManager {
     _mc._send('io.write($channelId,$power)');
   }
 
-  /// Reads the current signal strength from an IO channel.
+  /// Reads the strongest signal from loaded Output blocks (game to script).
   ///
   /// Returns a value between 0-15.
   Future<int> read(int channelId) async {
     return int.tryParse(await _mc._sendAndRecv('io.read($channelId)')) ?? 0;
+  }
+
+  /// Channel changes since the last IO poll. Requires Beta-1.0.2 or later.
+  Future<List<({int channelId, int power})>> pollUpdates() async {
+    final response = await _mc._sendAndRecv('events.io.updates()');
+    final result = <({int channelId, int power})>[];
+    for (final row in response.split('|')) {
+      final parts = row.split(',');
+      if (parts.length != 3 || parts.first != 'io.update') continue;
+      final id = int.tryParse(parts[1]);
+      final value = int.tryParse(parts[2]);
+      if (id != null && value != null) {
+        result.add((channelId: id, power: value));
+      }
+    }
+    return result;
   }
 
   /// Checks if the signal on a channel is high (above threshold).
@@ -275,71 +291,87 @@ class AudioManager {
       throw FileSystemException('WAV file not found', filepath);
     }
 
-    final bytes = await file.readAsBytes();
-    if (bytes.length < 44) throw FormatException('File too small to be WAV');
-
-    final data = ByteData.sublistView(Uint8List.fromList(bytes));
-    final riff = String.fromCharCodes(bytes.sublist(0, 4));
-    if (riff != 'RIFF') throw FormatException('Not a WAV file: missing RIFF header');
-
-    final wave = String.fromCharCodes(bytes.sublist(8, 12));
-    if (wave != 'WAVE') throw FormatException('Not a WAV file: missing WAVE format');
-
-    int channels = data.getUint16(22, Endian.little);
-    int sampleRate = data.getUint32(24, Endian.little);
-    int bitsPerSample = data.getUint16(34, Endian.little);
-    int sampleWidth = bitsPerSample ~/ 8;
-
-    int dataOffset = 12;
-    int dataSize = 0;
-    while (dataOffset < bytes.length - 8) {
-      final chunkId =
-          String.fromCharCodes(bytes.sublist(dataOffset, dataOffset + 4));
-      final chunkSize = data.getUint32(dataOffset + 4, Endian.little);
-      if (chunkId == 'data') {
-        dataOffset += 8;
-        dataSize = min(chunkSize, bytes.length - dataOffset);
-        break;
+    final reader = await file.open();
+    try {
+      final header = await reader.read(12);
+      String tag(Uint8List data, int start) =>
+          ascii.decode(data.sublist(start, start + 4));
+      if (header.length != 12 ||
+          tag(header, 0) != 'RIFF' ||
+          tag(header, 8) != 'WAVE') {
+        throw const FormatException('Expected RIFF/WAVE');
       }
-      dataOffset += 8 + chunkSize;
-      if (dataOffset % 2 != 0) dataOffset++;
+      final end = 8 + ByteData.sublistView(header).getUint32(4, Endian.little);
+      if (end > await reader.length()) {
+        throw const FormatException('Truncated WAV');
+      }
+      int channels = 0, rate = 0, width = 0;
+      while (await reader.position() + 8 <= end) {
+        final chunk = await reader.read(8);
+        if (chunk.length != 8) {
+          throw const FormatException('Missing chunk header');
+        }
+        final size = ByteData.sublistView(chunk).getUint32(4, Endian.little);
+        final next = await reader.position() + size;
+        if (next > end) throw const FormatException('Truncated WAV chunk');
+        switch (tag(chunk, 0)) {
+          case 'fmt ':
+            if (size < 16) throw const FormatException('Invalid format chunk');
+            final fmt = ByteData.sublistView(await reader.read(16));
+            channels = fmt.getUint16(2, Endian.little);
+            rate = fmt.getUint32(4, Endian.little);
+            final bits = fmt.getUint16(14, Endian.little);
+            width = bits ~/ 8;
+            if (fmt.getUint16(0, Endian.little) != 1 ||
+                rate < 1 ||
+                rate > 384000 ||
+                (channels != 1 && channels != 2) ||
+                (bits != 8 && bits != 16) ||
+                fmt.getUint16(12, Endian.little) != channels * width) {
+              throw const FormatException(
+                  'Expected 8/16-bit mono or stereo PCM');
+            }
+          case 'data':
+            final align = width * channels;
+            if (align == 0 ||
+                size == 0 ||
+                size % align != 0 ||
+                size ~/ align > _maxPcm ~/ 2) {
+              throw const FormatException(
+                  'Invalid audio size or missing format');
+            }
+            final pcm = ByteData(size ~/ align * 2);
+            int output = 0;
+            for (int left = size; left > 0;) {
+              final length = min(left, 65536);
+              final block = await reader.read(length);
+              if (block.length != length) {
+                throw const FormatException('Truncated audio');
+              }
+              final data = ByteData.sublistView(block);
+              int sample(int offset) => width == 1
+                  ? (block[offset] - 128) * 256
+                  : data.getInt16(offset, Endian.little);
+              for (int i = 0; i < length; i += align) {
+                int value = sample(i);
+                if (channels == 2) value = (value + sample(i + width)) >> 1;
+                pcm.setInt16(output, value, Endian.little);
+                output += 2;
+              }
+              left -= length;
+            }
+            await _uploadPcm(target, audioId, rate, pcm.buffer.asUint8List());
+            return;
+        }
+        await reader.setPosition(next + (size & 1));
+      }
+      throw const FormatException('Missing PCM data');
+    } finally {
+      await reader.close();
     }
-
-    if (dataSize == 0) throw FormatException('No data chunk found in WAV');
-
-    Uint8List frames = bytes.sublist(dataOffset, dataOffset + dataSize);
-
-    if (channels == 2 && sampleWidth == 2) {
-      final sampleCount = frames.length ~/ (sampleWidth * channels);
-      final frameData = ByteData.sublistView(frames);
-      final monoSamples = Int16List(sampleCount);
-
-      for (int i = 0; i < sampleCount; i++) {
-        final left = frameData.getInt16(i * 4, Endian.little);
-        final right = frameData.getInt16(i * 4 + 2, Endian.little);
-        monoSamples[i] = ((left + right) ~/ 2);
-      }
-      frames = Uint8List.view(monoSamples.buffer);
-    } else if (channels == 2 && sampleWidth == 1) {
-      final sampleCount = frames.length ~/ 2;
-      final monoBytes = Uint8List(sampleCount);
-      for (int i = 0; i < sampleCount; i++) {
-        monoBytes[i] = ((frames[i * 2] + frames[i * 2 + 1]) ~/ 2);
-      }
-      frames = monoBytes;
-    }
-
-    if (sampleWidth == 1) {
-      final samples = Int16List(frames.length);
-      for (int i = 0; i < frames.length; i++) {
-        samples[i] = ((frames[i] - 128) * 256);
-      }
-      frames = Uint8List.view(samples.buffer);
-    }
-
-    await _uploadPcm(target, audioId, sampleRate, frames);
-    print('[Audio] Loaded $filepath: ${frames.length} bytes, ${sampleRate}Hz');
   }
+
+  static const _maxPcm = 128 * 1024 * 1024;
 
   /// Loads raw PCM data (16-bit signed mono).
   ///
@@ -354,19 +386,29 @@ class AudioManager {
   /// [frequency] in Hz (default 440).
   /// [duration] in seconds (default 1.0).
   /// [volume] from 0.0 to 1.0 (default 1.0).
-  Future<void> generateTone(String target, String audioId, {
+  Future<void> generateTone(
+    String target,
+    String audioId, {
     double frequency = 440,
     double duration = 1.0,
     int sampleRate = 44100,
     double volume = 1.0,
   }) async {
     final numSamples = (sampleRate * duration).toInt();
-    final samples = Int16List(numSamples);
+    if (numSamples <= 0 ||
+        numSamples > _maxPcm ~/ 2 ||
+        sampleRate < 1 ||
+        sampleRate > 384000 ||
+        !frequency.isFinite) {
+      throw ArgumentError('Invalid tone size, rate or frequency');
+    }
+    final samples = ByteData(numSamples * 2);
     final amplitude = (32767 * volume.clamp(0.0, 1.0)).toInt();
 
     for (int i = 0; i < numSamples; i++) {
       final t = i / sampleRate;
-      samples[i] = (amplitude * sin(2 * pi * frequency * t)).toInt();
+      samples.setInt16(2 * i, (amplitude * sin(2 * pi * frequency * t)).toInt(),
+          Endian.little);
     }
 
     await loadRaw(target, audioId, Uint8List.view(samples.buffer),
@@ -375,21 +417,31 @@ class AudioManager {
 
   Future<void> _uploadPcm(
       String target, String audioId, int sampleRate, Uint8List frames) async {
-    final b64Data = base64Encode(frames);
-    const chunkSize = 40000;
-
-    for (int i = 0; i < b64Data.length; i += chunkSize) {
-      final end = min(i + chunkSize, b64Data.length);
-      final chunk = b64Data.substring(i, end);
-
-      if (i == 0) {
-        _mc._send('audio.load($target,$audioId,$sampleRate,$chunk)');
-      } else {
-        _mc._send('audio.stream($target,$audioId,$sampleRate,$chunk)');
-      }
-      await Future.delayed(const Duration(milliseconds: 5));
+    if (sampleRate < 1 ||
+        sampleRate > 384000 ||
+        frames.isEmpty ||
+        frames.length.isOdd ||
+        frames.length > _maxPcm ||
+        audioId.isEmpty ||
+        audioId.length > 256 ||
+        audioId.contains(',')) {
+      throw ArgumentError('Invalid audio ID, PCM length or sample rate');
     }
-
+    const size = 30000;
+    final socket = _mc._socket;
+    for (int i = 0; i < frames.length; i += size) {
+      if (socket == null || !identical(socket, _mc._socket)) {
+        throw MCConnectionException('Audio upload interrupted');
+      }
+      final chunk = base64Encode(
+          Uint8List.sublistView(frames, i, min(frames.length, i + size)));
+      final method = i == 0 ? 'load' : 'stream';
+      _mc._send('audio.$method($target,$audioId,$sampleRate,$chunk)');
+      await socket.flush();
+    }
+    if (!identical(socket, _mc._socket)) {
+      throw MCConnectionException('Audio upload interrupted');
+    }
     _mc._send('audio.finishLoad($target,$audioId)');
   }
 
@@ -407,7 +459,12 @@ class AudioManager {
   ///
   /// [rolloff] controls volume falloff with distance.
   /// [offset] is the starting position in seconds.
-  void play3d(String target, String audioId, double x, double y, double z, {
+  void play3d(
+    String target,
+    String audioId,
+    double x,
+    double y,
+    double z, {
     double volume = 1.0,
     double rolloff = 1.0,
     bool loop = false,
@@ -435,7 +492,8 @@ class AudioManager {
       _mc._send('audio.volume($target,$audioId,$volume)');
 
   /// Updates the 3D position of playing audio.
-  void setPosition(String target, String audioId, double x, double y, double z) =>
+  void setPosition(
+          String target, String audioId, double x, double y, double z) =>
       _mc._send('audio.position($target,$audioId,$x,$y,$z)');
 
   /// Clones an audio instance for simultaneous playback.
@@ -470,6 +528,15 @@ class AudioManager {
 
 // ========== Main Minecraft Class ==========
 
+// A feature probe has one response on old bridges and two on new ones.
+// Keep it in the FIFO so an overlapping query cannot consume the barrier.
+class _Response {
+  final bool probe;
+  String? capabilities;
+  final Completer<String> value = Completer<String>();
+  _Response(this.probe);
+}
+
 /// Main class for communicating with the MCAPIBridge Minecraft mod.
 ///
 /// Example:
@@ -491,7 +558,8 @@ class Minecraft {
   /// Whether the client is currently connected.
   bool connected = false;
 
-  final Queue<Completer<String>> _responseQueue = Queue();
+  final Queue<_Response> _responseQueue = Queue();
+  Future<bool>? _frameSupport;
 
   /// Audio manager for playing sounds.
   late final AudioManager audio;
@@ -523,55 +591,78 @@ class Minecraft {
 
   Future<void> _connectAsync(Duration timeout) async {
     try {
-      _socket = await Socket.connect(host, port).timeout(timeout);
+      _socket = await Socket.connect(host, port, timeout: timeout);
+      _socket!.setOption(SocketOption.tcpNoDelay, true);
       connected = true;
       _setupListener();
-      print('[MCAPI] Connected ($host:$port).');
-    } on SocketException catch (e) {
-      connected = false;
-      throw MCConnectionException('Cannot connect to $host:$port: $e');
-    } on TimeoutException {
-      connected = false;
-      throw MCConnectionException('Connection to $host:$port timed out');
+    } catch (error) {
+      await disconnect();
+      if (error is MCConnectionException) rethrow;
+      throw MCConnectionException('Cannot connect to $host:$port');
     }
   }
 
   /// Reconnects to the server.
-  Future<void> reconnect({Duration timeout = const Duration(seconds: 5)}) async {
+  Future<void> reconnect(
+      {Duration timeout = const Duration(seconds: 5)}) async {
     await disconnect();
     await _connectAsync(timeout);
   }
 
   void _setupListener() {
-    _subscription = _socket!
-        .cast<List<int>>()
-        .transform(utf8.decoder)
-        .transform(const LineSplitter())
-        .listen(
-      (line) {
-        if (_responseQueue.isNotEmpty) {
-          final completer = _responseQueue.removeFirst();
-          if (!completer.isCompleted) {
-            completer.complete(line.trim());
+    final stream = _socket!;
+    final bytes = BytesBuilder(copy: true);
+    _subscription = stream.listen((block) {
+      if (!identical(stream, _socket)) return;
+      try {
+        int start = 0;
+        while (start < block.length) {
+          final newline = block.indexOf(10, start);
+          final end = newline < 0 ? block.length : newline;
+          if (bytes.length + end - start > 8 * 1024 * 1024) {
+            throw const FormatException('Bridge response too long');
           }
+          bytes.add(Uint8List.sublistView(block, start, end));
+          if (newline < 0) break;
+          final decoded = utf8.decode(bytes.takeBytes());
+          final line = decoded.endsWith('\r')
+              ? decoded.substring(0, decoded.length - 1)
+              : decoded;
+          if (_responseQueue.isNotEmpty) {
+            final response = _responseQueue.first;
+            if (response.probe &&
+                response.capabilities == null &&
+                line.startsWith('MCAPIBridge/')) {
+              response.capabilities = line;
+            } else {
+              _responseQueue.removeFirst();
+              response.value.complete(response.capabilities ?? line);
+            }
+          }
+          start = newline + 1;
         }
-      },
-      onError: (error) {
-        print('[MCAPI] Socket error: $error');
-        _failAllPending('Socket error');
-        connected = false;
-      },
-      onDone: () {
-        print('[MCAPI] Connection closed.');
-        _failAllPending('Connection closed');
-        connected = false;
-      },
-    );
+      } on FormatException {
+        _abort(stream, 'Invalid bridge response');
+      }
+    }, onError: (Object error) {
+      _abort(stream, 'Socket error');
+    }, onDone: () {
+      _abort(stream, 'Connection closed');
+    });
+  }
+
+  void _abort(Socket socket, String reason) {
+    if (!identical(socket, _socket)) return;
+    connected = false;
+    _socket = null;
+    _frameSupport = null;
+    socket.destroy();
+    _failAllPending(reason);
   }
 
   void _failAllPending(String reason) {
     while (_responseQueue.isNotEmpty) {
-      final c = _responseQueue.removeFirst();
+      final c = _responseQueue.removeFirst().value;
       if (!c.isCompleted) {
         c.completeError(MCConnectionException(reason));
       }
@@ -585,33 +676,33 @@ class Minecraft {
   }
 
   void _send(String cmd) {
+    if (cmd.contains('\r') || cmd.contains('\n')) {
+      throw ArgumentError('Expected a single bridge command');
+    }
     _ensureConnected();
+    final socket = _socket!;
     try {
-      _socket!.write('$cmd\n');
-    } catch (e) {
-      connected = false;
-      throw MCConnectionException('Send failed: $e');
+      socket.add(utf8.encode('$cmd\n'));
+    } catch (_) {
+      _abort(socket, 'Send failed');
+      throw MCConnectionException('Send failed');
     }
   }
 
   Future<String> _sendAndRecv(String cmd,
-      {Duration timeout = const Duration(seconds: 5)}) async {
-    _ensureConnected();
-    final completer = Completer<String>();
-    _responseQueue.addLast(completer);
-
+      {Duration timeout = const Duration(seconds: 5),
+      bool probe = false}) async {
+    _send(cmd);
+    if (probe) _send('world.getPlayers()');
+    final socket = _socket!;
+    final pending = _Response(probe);
+    _responseQueue.addLast(pending);
     try {
-      _socket!.write('$cmd\n');
-    } catch (e) {
-      _responseQueue.removeLast();
-      connected = false;
-      throw MCConnectionException('Send failed: $e');
-    }
-
-    try {
-      return await completer.future.timeout(timeout);
+      return await pending.value.future.timeout(timeout);
     } on TimeoutException {
-      return '';
+      // A late reply cannot be associated with another request.
+      _abort(socket, 'Bridge reply timed out');
+      throw MCConnectionException('Bridge reply timed out');
     }
   }
 
@@ -651,7 +742,11 @@ class Minecraft {
   /// Spawns an entity at the specified position.
   ///
   /// Returns the entity ID, or -1 if failed.
-  Future<int> spawnEntity(double x, double y, double z, String entityId, {
+  Future<int> spawnEntity(
+    double x,
+    double y,
+    double z,
+    String entityId, {
     double yaw = 0,
     double pitch = 0,
     String? dimension,
@@ -667,7 +762,11 @@ class Minecraft {
   /// [count] is the number of particles.
   /// [dx], [dy], [dz] are the diffusion ranges.
   /// [speed] is the particle speed.
-  void spawnParticle(double x, double y, double z, String particleId, {
+  void spawnParticle(
+    double x,
+    double y,
+    double z,
+    String particleId, {
     int count = 10,
     double dx = 0,
     double dy = 0,
@@ -691,17 +790,22 @@ class Minecraft {
         await _sendAndRecv('world.getEntities($x,$y,$z,$radius$dimPart)');
     if (data.isEmpty) return [];
 
-    return data.split('|').map((item) {
-      final p = item.split(',');
-      if (p.length >= 5) {
-        return {
-          'id': int.parse(p[0]),
-          'type': p[1],
-          'pos': Vec3(double.parse(p[2]), double.parse(p[3]), double.parse(p[4])),
-        };
-      }
-      return <String, dynamic>{};
-    }).where((e) => e.isNotEmpty).toList();
+    return data
+        .split('|')
+        .map((item) {
+          final p = item.split(',');
+          if (p.length >= 5) {
+            return {
+              'id': int.parse(p[0]),
+              'type': p[1],
+              'pos': Vec3(
+                  double.parse(p[2]), double.parse(p[3]), double.parse(p[4])),
+            };
+          }
+          return <String, dynamic>{};
+        })
+        .where((e) => e.isNotEmpty)
+        .toList();
   }
 
   // ========== Entity ==========
@@ -755,13 +859,17 @@ class Minecraft {
   Future<List<Map<String, dynamic>>> getOnlinePlayers() async {
     final d = await _sendAndRecv('world.getPlayers()');
     if (d.isEmpty) return [];
-    return d.split('|').map((item) {
-      final parts = item.split(',');
-      if (parts.length == 2) {
-        return {'name': parts[0], 'id': int.parse(parts[1])};
-      }
-      return <String, dynamic>{};
-    }).where((e) => e.isNotEmpty).toList();
+    return d
+        .split('|')
+        .map((item) {
+          final parts = item.split(',');
+          if (parts.length == 2) {
+            return {'name': parts[0], 'id': int.parse(parts[1])};
+          }
+          return <String, dynamic>{};
+        })
+        .where((e) => e.isNotEmpty)
+        .toList();
   }
 
   /// Gets detailed information about a player.
@@ -809,23 +917,27 @@ class Minecraft {
     final d = await _sendAndRecv('player.getInventory($target)');
     if (d.isEmpty || d.contains('EMPTY') || d.contains('ERROR')) return [];
 
-    return d.split('|').map((itemStr) {
-      final parts = itemStr.split(':');
-      if (parts.length == 4) {
-        return {
-          'slot': int.parse(parts[0]),
-          'id': '${parts[1]}:${parts[2]}',
-          'count': int.parse(parts[3]),
-        };
-      } else if (parts.length == 3) {
-        return {
-          'slot': int.parse(parts[0]),
-          'id': parts[1],
-          'count': int.parse(parts[2]),
-        };
-      }
-      return <String, dynamic>{};
-    }).where((e) => e.isNotEmpty).toList();
+    return d
+        .split('|')
+        .map((itemStr) {
+          final parts = itemStr.split(':');
+          if (parts.length == 4) {
+            return {
+              'slot': int.parse(parts[0]),
+              'id': '${parts[1]}:${parts[2]}',
+              'count': int.parse(parts[3]),
+            };
+          } else if (parts.length == 3) {
+            return {
+              'slot': int.parse(parts[0]),
+              'id': parts[1],
+              'count': int.parse(parts[2]),
+            };
+          }
+          return <String, dynamic>{};
+        })
+        .where((e) => e.isNotEmpty)
+        .toList();
   }
 
   /// Sets the player's health.
@@ -901,20 +1013,24 @@ class Minecraft {
   Future<List<BlockHit>> pollBlockHits() async {
     final d = await _sendAndRecv('events.block.hits()');
     if (d.isEmpty) return [];
-    return d.split('|').map((item) {
-      final p = item.split(',');
-      if (p.length >= 6) {
-        return BlockHit(
-          int.parse(p[0]),
-          int.parse(p[1]),
-          int.parse(p[2]),
-          int.parse(p[3]),
-          int.parse(p[4]),
-          int.parse(p[5]),
-        );
-      }
-      return null;
-    }).whereType<BlockHit>().toList();
+    return d
+        .split('|')
+        .map((item) {
+          final p = item.split(',');
+          if (p.length >= 6) {
+            return BlockHit(
+              int.parse(p[0]),
+              int.parse(p[1]),
+              int.parse(p[2]),
+              int.parse(p[3]),
+              int.parse(p[4]),
+              int.parse(p[5]),
+            );
+          }
+          return null;
+        })
+        .whereType<BlockHit>()
+        .toList();
   }
 
   /// Polls for chat message events.
@@ -923,20 +1039,23 @@ class Minecraft {
   Future<List<ChatPost>> pollChatPosts() async {
     final data = await _sendAndRecv('events.chat.posts()');
     if (data.isEmpty) return [];
-    return data.split('|').map((item) {
-      final idx = item.indexOf(',');
-      if (idx > 0) {
-        return ChatPost(item.substring(0, idx), item.substring(idx + 1));
-      }
-      return null;
-    }).whereType<ChatPost>().toList();
+    return data
+        .split('|')
+        .map((item) {
+          final idx = item.indexOf(',');
+          if (idx > 0) {
+            return ChatPost(item.substring(0, idx), item.substring(idx + 1));
+          }
+          return null;
+        })
+        .whereType<ChatPost>()
+        .toList();
   }
 
   // ========== Block NBT ==========
 
   /// Sets NBT data on a block entity.
-  void setBlockNbt(int x, int y, int z, String nbtString,
-      [String? dimension]) {
+  void setBlockNbt(int x, int y, int z, String nbtString, [String? dimension]) {
     final dimPart = dimension != null ? ',$dimension' : '';
     _send('block.setNbt($x,$y,$z,$nbtString$dimPart)');
   }
@@ -946,7 +1065,10 @@ class Minecraft {
   /// Sets text on a sign block.
   ///
   /// The block at the position must already be a sign.
-  void setSign(int x, int y, int z, {
+  void setSign(
+    int x,
+    int y,
+    int z, {
     String l1 = '',
     String l2 = '',
     String l3 = '',
@@ -954,9 +1076,9 @@ class Minecraft {
     String? dimension,
   }) {
     final lines = [l1, l2, l3, l4].map((l) => l.replaceAll(',', '，')).toList();
-    var cmd = 'world.setSign($x,$y,$z,${lines.join(",")})';
-    if (dimension != null) cmd += ',$dimension';
-    _send(cmd);
+    final text = lines.join(',');
+    final dim = dimension == null ? '' : ',$dimension';
+    _send('world.setSign($x,$y,$z,$text$dim)');
   }
 
   // ========== Screen ==========
@@ -964,9 +1086,50 @@ class Minecraft {
   /// Updates the content of a screen block.
   ///
   /// [base64Data] should be a Base64-encoded image (JPG/PNG).
-  void updateScreen(int screenId, String base64Data,
-      [String target = '@a']) {
+  void updateScreen(int screenId, String base64Data, [String target = '@a']) {
     _send('screen.update($target,$screenId,$base64Data)');
+  }
+
+  /// Checks for binary frame support once per connection.
+  Future<bool> supportsScreenFrames() {
+    _ensureConnected();
+    return _frameSupport ??= _sendAndRecv('bridge.features()', probe: true)
+        .then((s) =>
+            s.startsWith('MCAPIBridge/') &&
+            s.split(' ').contains('screen.frame'));
+  }
+
+  /// Sends one encoded JPEG or PNG. Await each call to limit queued data.
+  /// Older bridges receive Base64 without any change to the caller.
+  Future<void> updateScreenBytes(int screenId, Uint8List image,
+      [String target = '@a']) async {
+    if (screenId < -2147483648 || screenId > 2147483647) {
+      throw RangeError('Screen ID must be a signed 32-bit integer');
+    }
+    if (image.isEmpty || image.length > 16 * 1024 * 1024) {
+      throw RangeError('Expected a frame of 1 byte to 16 MiB');
+    }
+    if (target.length > 64 || RegExp(r'[\r\n,()]').hasMatch(target)) {
+      throw ArgumentError('Invalid screen target');
+    }
+    _ensureConnected();
+    final socket = _socket!;
+    final binary = await supportsScreenFrames();
+    if (!identical(socket, _socket)) {
+      throw MCConnectionException('Connection changed while preparing a frame');
+    }
+    try {
+      if (binary) {
+        _send('screen.frame($target,$screenId,${image.length})');
+        socket.add(image);
+      } else {
+        updateScreen(screenId, base64Encode(image), target);
+      }
+      await socket.flush();
+    } catch (_) {
+      _abort(socket, 'Frame send failed');
+      throw MCConnectionException('Frame send failed');
+    }
   }
 
   /// Gets the world locations of all screen blocks with the specified ID.
@@ -975,24 +1138,28 @@ class Minecraft {
     if (resp.isEmpty || resp.contains('ERROR')) return [];
 
     try {
-      return resp.split('|').map((part) {
-        final c = part.split(',');
-        if (c.length >= 4) {
-          return ScreenLocation(
-            double.parse(c[0]),
-            double.parse(c[1]),
-            double.parse(c[2]),
-            c[3],
-          );
-        } else if (c.length == 3) {
-          return ScreenLocation(
-            double.parse(c[0]),
-            double.parse(c[1]),
-            double.parse(c[2]),
-          );
-        }
-        return null;
-      }).whereType<ScreenLocation>().toList();
+      return resp
+          .split('|')
+          .map((part) {
+            final c = part.split(',');
+            if (c.length >= 4) {
+              return ScreenLocation(
+                double.parse(c[0]),
+                double.parse(c[1]),
+                double.parse(c[2]),
+                c[3],
+              );
+            } else if (c.length == 3) {
+              return ScreenLocation(
+                double.parse(c[0]),
+                double.parse(c[1]),
+                double.parse(c[2]),
+              );
+            }
+            return null;
+          })
+          .whereType<ScreenLocation>()
+          .toList();
     } catch (_) {
       return [];
     }
@@ -1017,7 +1184,17 @@ class Minecraft {
     int screenId = 1,
     String dimension = '',
   }) {
-    print('Building ${width}x$height screen (ID $screenId)...');
+    if ((axis != 'x' && axis != 'z') ||
+        width < 1 ||
+        height < 1 ||
+        width > 2000 ||
+        height > 2000 ||
+        width * height > 2000 ||
+        screenId < -2147483648 ||
+        screenId > 2147483647) {
+      throw ArgumentError(
+          'Expected an integer ID and a wall of 1–2000 blocks on axis x or z');
+    }
     final facing = axis == 'x' ? 'south' : 'east';
 
     for (int gy = 0; gy < height; gy++) {
@@ -1032,9 +1209,9 @@ class Minecraft {
           z = startZ + (width - 1 - gx);
         }
 
-        setBlock(x, y, z, 'mcapibridge:screen[facing=$facing]');
+        setBlock(x, y, z, 'mcapibridge:screen[facing=$facing]', dimension);
         setBlockNbt(x, y, z,
-            '{ScreenId:$screenId,W:$width,H:$height,GX:$gx,GY:$gy}');
+            '{ScreenId:$screenId,W:$width,H:$height,GX:$gx,GY:$gy}', dimension);
       }
     }
 
@@ -1050,9 +1227,6 @@ class Minecraft {
     }
 
     registerScreen(screenId, cx, cy, cz, dimension);
-    print('Screen registered at '
-        '(${cx.toStringAsFixed(1)}, ${cy.toStringAsFixed(1)}, '
-        '${cz.toStringAsFixed(1)})');
   }
 
   // ========== Utility ==========
@@ -1064,13 +1238,18 @@ class Minecraft {
 
   /// Disconnects from the server.
   Future<void> disconnect() async {
-    _failAllPending('Disconnecting');
-    try {
-      await _subscription?.cancel();
-      await _socket?.close();
-    } catch (_) {}
+    final socket = _socket;
+    final subscription = _subscription;
     _socket = null;
+    _frameSupport = null;
     _subscription = null;
     connected = false;
+    _failAllPending('Disconnecting');
+    try {
+      await subscription?.cancel();
+      await socket?.close();
+    } finally {
+      socket?.destroy();
+    }
   }
 }

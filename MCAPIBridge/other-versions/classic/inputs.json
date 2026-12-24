@@ -1,0 +1,90 @@
+{
+  "1.14": {
+    "client": "7a762a59345c13af7d87111207a93f5a8607f6c0",
+    "dfu": "2.0.24"
+  },
+  "1.14.1": {
+    "client": "55ba86ddcbc3579397f41910463ffd4056e1e523",
+    "dfu": "2.0.24"
+  },
+  "1.14.2": {
+    "client": "ca6c5a139045967229975c0c0b7f93e78b4314c2",
+    "mcp": "1.14.2-20190603.175704",
+    "events": "0.10.1:service",
+    "dfu": "2.0.24"
+  },
+  "1.14.3": {
+    "client": "af100b34ec7ef2b8b9cf7775b544d21d690dddec",
+    "mcp": "1.14.3-20190624.152911",
+    "events": "0.10.3-milestone.0.1+1a5fa31:service",
+    "dfu": "2.0.24"
+  },
+  "1.14.4": {
+    "client": "8c325a0c5bd674dd747d6ebaa4c791fd363ad8a9",
+    "names": "6073e4ba6949217eb708c4512be2ccc1850a603f",
+    "mcp": "1.14.4-20190829.143755",
+    "events": "1.0.0:service",
+    "dfu": "2.0.24"
+  },
+  "1.15": {
+    "client": "7b07fd09d1e3aae1bc7a1304fedc73bfe5d81800",
+    "names": "580c412cfa5869318a3a02d6b018a83781bf3ae7",
+    "mcp": "1.15-20191212.203412",
+    "events": "2.0.0-milestone.1:service",
+    "dfu": "2.0.24"
+  },
+  "1.15.1": {
+    "client": "8b11614bea9293592a947ea8f4fd72981ea66677",
+    "names": "054ee5085ec49b6d037d10d43c04fd4c9c3b9f4b",
+    "mcp": "1.15.1-20191217.105819",
+    "events": "2.0.0-milestone.1:service",
+    "dfu": "2.0.24"
+  },
+  "1.15.2": {
+    "client": "e3f78cd16f9eb9a52307ed96ebec64241cc5b32d",
+    "names": "1fbf9f0bc9c326af859b3ccf71c2a8f5edc47ef8",
+    "mcp": "1.15.2-20200515.085601",
+    "events": "2.2.1:service",
+    "dfu": "2.0.24"
+  },
+  "1.16": {
+    "client": "228fdf45541c4c2fe8aec4f20e880cb8fcd46621",
+    "names": "9539840a7dbea682b305858fe138bd03ee7823cf",
+    "dfu": "3.0.25"
+  },
+  "1.16.1": {
+    "client": "c9abbe8ee4fa490751ca70635340b7cf00db83ff",
+    "names": "ddf517a4f6750f4c15189de4e03246ae1f916cf5",
+    "mcp": "1.16.1-20200625.160719",
+    "events": "3.0.3:service",
+    "dfu": "3.0.25"
+  },
+  "1.16.2": {
+    "client": "653e97a2d1d76f87653f02242d243cdee48a5144",
+    "names": "16d12d67cd5341bfc848340f61f3ff6b957537fe",
+    "mcp": "1.16.2-20200812.004259",
+    "events": "3.0.3:service",
+    "dfu": "4.0.26"
+  },
+  "1.16.3": {
+    "client": "1321521b2caf934f7fc9665aab7e059a7b2bfcdf",
+    "names": "faac5028fbca3859db970cc4ca041aeec55f6d9d",
+    "mcp": "1.16.3-20201025.185957",
+    "events": "3.0.3:service",
+    "dfu": "4.0.26"
+  },
+  "1.16.4": {
+    "client": "1952d94a0784e7abda230aae6a1e8fc0522dba99",
+    "names": "0837de813d1a6b67e23da3c520a84e872c8d2f0e",
+    "mcp": "1.16.4-20201102.104115",
+    "events": "4.0.0",
+    "dfu": "4.0.26"
+  },
+  "1.16.5": {
+    "client": "37fd3c903861eeff3bc24b71eed48f828b5269c8",
+    "names": "374c6b789574afbdc901371207155661e0509e17",
+    "mcp": "1.16.5-20210115.111550",
+    "events": "4.0.0",
+    "dfu": "4.0.26"
+  }
+}

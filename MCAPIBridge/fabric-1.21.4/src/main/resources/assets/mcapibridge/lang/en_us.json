@@ -1,4 +1,4 @@
-﻿{
+{
   "item.mcapibridge.screen": "Custom Screen",
   "block.mcapibridge.screen.desc": "Displays images or videos controlled by scripts.",
   "mcapibridge.options.customAudioVolume": "MCAPIBridge Audio",
@@ -19,8 +19,8 @@
   "mcapibridge.msg.welcome.2":"Use bridges(like Python) to control",
   "mcapibridge.msg.welcome.3":"§aConnect to the server IP at the port 4711",
 
-  "mcapibridge.msg.config.success": "§aScreen Configured! Size: %dx%d ID: %d",
-  "mcapibridge.msg.config.error.shape": "§cError: Irregular shape! Detected %d blocks, expected %d.",
+  "mcapibridge.msg.config.success": "§aScreen Configured! Size: %sx%s ID: %s",
+  "mcapibridge.msg.config.error.shape": "§cError: Irregular shape! Detected %s blocks, expected %s.",
   "mcapibridge.options.audioSync": "Audio Sync Offset",
 
   "item.mcapibridge.io": "IO Port",
@@ -34,7 +34,13 @@
   "mcapibridge.gui.io.button.save": "Save",
   "mcapibridge.gui.io.error.nan": "ID must be a number",
 
-  "mcapibridge.msg.io.success": "§aIO Configured: ID %d",
-  "mcapibridge.msg.io.switch": "IO Mode: %s §7(ID: %d)",
-  "mcapibridge.msg.io.info": "§eCurrent IO ID: §f%d  "
+  "mcapibridge.msg.io.success": "§aIO Configured: ID %s",
+  "mcapibridge.msg.io.switch": "IO Mode: %s §7(ID: %s)",
+  "mcapibridge.msg.io.info": "§eCurrent IO ID: §f%s  ",
+  "block.mcapibridge.screen": "Custom Screen",
+  "block.mcapibridge.io": "IO Port",
+  "mcapibridge.options.volumeValue": "%s: %s%%",
+  "mcapibridge.options.offsetValue": "%s: %s s",
+  "key.category.mcapibridge.macros": "MCAPIBridge",
+  "mcapibridge.msg.config.error.size": "§cA screen can contain at most %s blocks."
 }

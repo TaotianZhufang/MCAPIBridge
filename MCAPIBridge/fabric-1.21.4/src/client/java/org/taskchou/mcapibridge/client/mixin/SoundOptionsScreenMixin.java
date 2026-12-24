@@ -31,7 +31,7 @@ public abstract class SoundOptionsScreenMixin extends GameOptionsScreen {
                     if (value == 0.0) {
                         return GameOptions.getGenericValueText(optionText, Text.translatable("options.off"));
                     }
-                    return Text.literal(optionText.getString() + ": " + (int)(value * 100) + "%");
+                    return Text.translatable("mcapibridge.options.volumeValue", optionText, Math.round(value * 100));
                 },
                 SimpleOption.DoubleSliderCallbacks.INSTANCE,
                 (double) ModConfig.get().customAudioVolume,
@@ -43,8 +43,8 @@ public abstract class SoundOptionsScreenMixin extends GameOptionsScreen {
                 SimpleOption.emptyTooltip(),
                 (text, value) -> {
                     double offset = (value - 0.5) * 10.0;
-                    String sign = offset > 0 ? "+" : "";
-                    return Text.literal(String.format("%s: %s%.2fs", text.getString(), sign, offset));
+                    return Text.translatable("mcapibridge.options.offsetValue", text,
+                            String.format(java.util.Locale.ROOT, "%+.2f", offset));
                 },
                 SimpleOption.DoubleSliderCallbacks.INSTANCE,
                 (double) (ModConfig.get().audioSyncOffset / 10.0f + 0.5f),

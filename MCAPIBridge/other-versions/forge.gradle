@@ -1,0 +1,59 @@
+plugins {
+    id 'java'
+    id 'net.minecraftforge.gradle' version '7.0.42'
+    id 'net.minecraftforge.renamer' version '1.1.8' apply false
+}
+
+apply from: 'other-versions/common.gradle'
+def t = gradle.port
+
+minecraft {
+    // Mavenizer applies ATs to the named development jar. processResources packs the
+    // matching runtime names (SRG through 1.20.4) in the distributable mod.
+    if (needsPixelAccess) accessTransformers.from(file(t.mc.startsWith('1.20') || t.mc.startsWith('1.21') ? 'other-versions/forge/pixels-named.cfg' : 'other-versions/forge/old-named.cfg'))
+    if (t.java < 25) mappings channel: 'official', version: t.mc
+    runs {
+        configureEach { workingDir = layout.projectDirectory.dir("run/$t.target") }
+        register('client') {
+            if (System.getProperty('os.name').startsWith('Mac')) jvmArgs '-XstartOnFirstThread'
+        }
+        register('server') { args '--nogui' }
+        register('gameTestServer')
+    }
+}
+
+repositories {
+    minecraft.mavenizer(it)
+    maven fg.forgeMaven
+    maven fg.minecraftLibsMaven
+    mavenCentral()
+}
+
+dependencies {
+    implementation minecraft.dependency("net.minecraftforge:forge:$t.mc-$t.forge")
+    if (t.mc.startsWith('1.17') || t.mc.startsWith('1.18')) {
+        // These versions list LWJGL only for Intel Macs. The launcher supplies natives.
+        ['lwjgl', 'lwjgl-openal', 'lwjgl-stb', 'lwjgl-glfw', 'lwjgl-opengl'].each { module ->
+            compileOnly "org.lwjgl:$module:3.2.2"
+        }
+    }
+    if (t.mc == '1.21') {
+        // Forge 51 pulls in 6.0-alpha-3 at runtime. Its module is named
+        // joptsimple, while ModLauncher 10.2.1 requires jopt.simple.
+        runtimeOnly('net.sf.jopt-simple:jopt-simple') {
+            version { strictly '5.0.4' }
+        }
+    }
+}
+
+// Only these versions use SRG at runtime. Ship the renamed jar, never the dev jar.
+if (t.java <= 17) {
+    apply plugin: 'net.minecraftforge.renamer'
+    jar { archiveClassifier = 'unobfuscated' }
+    renamer.mappings.from minecraft.dependency.toSrgFile
+    renamer.classes(tasks.named('jar', Jar)) {
+        archiveClassifier = ''
+        javaLauncher = javaToolchains.launcherFor(java.toolchain)
+    }
+    assemble.dependsOn 'renameJar'
+}

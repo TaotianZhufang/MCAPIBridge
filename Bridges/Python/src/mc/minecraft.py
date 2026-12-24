@@ -1,29 +1,60 @@
 import socket
+from functools import wraps
+from pathlib import Path
+import re
+import threading
 import math
-import time
 import base64
 import wave
 import struct
 
+MAX_PCM = 128 * 1024 * 1024
+MAX_IMAGE = 16 * 1024 * 1024
+
+
+def _serialized(fn):
+    """Protect a complete transaction, including its response, on a shared connection."""
+    @wraps(fn)
+    def locked(self, *args, **kwargs):
+        with self._lock:
+            return fn(self, *args, **kwargs)
+    return locked
+
+
 class IOManager:
     def __init__(self, mc):
         self.mc = mc
-        
+
     def write(self, channel_id, value):
+        """Power Input blocks (script to game) on the selected channel."""
         power = 0
         if isinstance(value, bool):
             power = 15 if value else 0
         elif isinstance(value, int):
             power = max(0, min(15, value))
-            
+
         self.mc._send(f"io.write({channel_id},{power})")
 
     def read(self, channel_id):
-        self.mc._send(f"io.read({channel_id})")
+        """Read Output blocks (game to script) on the selected channel."""
+        response = self.mc._query(f"io.read({channel_id})")
         try:
-            return int(self.mc._recv())
-        except:
+            return int(response)
+        except ValueError:
             return 0
+
+    def pollUpdates(self):
+        """Read (channel_id, power) changes without consuming block hits (Beta-1.0.2+)."""
+        response = self.mc._query("events.io.updates()")
+        updates = []
+        for row in response.split("|"):
+            fields = row.split(",")
+            if len(fields) == 3 and fields[0] == "io.update":
+                try:
+                    updates.append((int(fields[1]), int(fields[2])))
+                except ValueError:
+                    continue
+        return updates
 
     def isHigh(self, channel_id, threshold=7):
         return self.read(channel_id) > threshold
@@ -39,7 +70,7 @@ class IOManager:
             if mode.lower() in ["out", "output"]:
                 mode_bool = "true"
             else:
-                mode_bool = "false"     
+                mode_bool = "false"
         self.mc._send(f"io.config({x},{y},{z},{channel_id},{mode_bool},{dimension})")
 
 class ScreenLocation:
@@ -48,99 +79,103 @@ class ScreenLocation:
         self.y = y
         self.z = z
         self.dimension = dimension
-    
+
     def __repr__(self):
         return f"Loc({self.x:.1f}, {self.y:.1f}, {self.z:.1f}, {self.dimension})"
 
 class AudioManager:
     def __init__(self, mc):
         self.mc = mc
-    
+
+    def _upload(self, target, audio_id, rate, chunks):
+        if not 1 <= rate <= 384000 or not isinstance(rate, int):
+            raise ValueError("Expected a sample rate between 1 and 384000 Hz")
+        if not str(audio_id) or len(str(audio_id).encode("utf-16-le")) > 512 or "," in str(audio_id):
+            raise ValueError("Invalid audio ID")
+        with self.mc._lock:
+            size = 0
+            for block in chunks:
+                if not block or len(block) % 2 or size + len(block) > MAX_PCM:
+                    raise ValueError("Expected at most 128 MiB of signed 16-bit mono PCM")
+                method = "stream" if size else "load"
+                encoded = base64.b64encode(block).decode("ascii")
+                self.mc._send(f"audio.{method}({target},{audio_id},{rate},{encoded})")
+                size += len(block)
+            if not size:
+                raise ValueError("Empty audio clip")
+            self.mc._send(f"audio.finishLoad({target},{audio_id})")
+
     def loadWav(self, target, audioId, filepath):
-        with wave.open(filepath, 'rb') as wav:
-            channels = wav.getnchannels()
-            sample_width = wav.getsampwidth()
-            sample_rate = wav.getframerate()
-            frames = wav.readframes(wav.getnframes())
-        
-        if channels == 2:
-            samples = struct.unpack(f'<{len(frames)//2}h', frames)
-            mono_samples = []
-            for i in range(0, len(samples), 2):
-                mono_samples.append((samples[i] + samples[i+1]) // 2)
-            frames = struct.pack(f'<{len(mono_samples)}h', *mono_samples)
-        
-        if sample_width == 1:
-            samples = struct.unpack(f'{len(frames)}B', frames)
-            samples = [(s - 128) * 256 for s in samples]
-            frames = struct.pack(f'<{len(samples)}h', *samples)
-        
-        b64_data = base64.b64encode(frames).decode('ascii').replace('\n', '')
-        if "\n" in b64_data:
-            print("⚠Base64 includes \\n！")
-        
-        chunk_size = 40000  
-        for i in range(0, len(b64_data), chunk_size):
-            chunk = b64_data[i:i + chunk_size]
-            if i == 0:
-                self.mc._send(f"audio.load({target},{audioId},{sample_rate},{chunk})")
-            else:
-                self.mc._send(f"audio.stream({target},{audioId},{sample_rate},{chunk})")
-            time.sleep(0.001)
-        
-        self.mc._send(f"audio.finishLoad({target},{audioId})")
-        print(f"[Audio] Loaded {filepath}: {len(frames)} bytes, {sample_rate}Hz")
-    
+        """Convert PCM WAV to signed little-endian 16-bit mono, in bounded chunks."""
+        with wave.open(str(filepath) if isinstance(filepath, Path) else filepath, 'rb') as wav:
+            channels, width, rate, frames = wav.getparams()[:4]
+            if width not in (1, 2) or channels not in (1, 2) or wav.getcomptype() != 'NONE':
+                raise ValueError("Expected uncompressed 8/16-bit mono or stereo WAV")
+            if not 0 < 2 * frames <= MAX_PCM:
+                raise ValueError("WAV must contain audio and decode to at most 128 MiB")
+
+            def chunks():
+                for start in range(0, frames, 15000):
+                    count = min(15000, frames - start)
+                    raw = wav.readframes(count)
+                    if len(raw) != count * width * channels:
+                        raise ValueError("Truncated WAV data")
+                    if width == 2 and channels == 1:
+                        yield raw
+                        continue
+                    samples = ([(v - 128) * 256 for v in raw] if width == 1
+                               else struct.unpack(f"<{count * channels}h", raw))
+                    if channels == 2:
+                        samples = [(l + r) // 2 for l, r in zip(samples[::2], samples[1::2])]
+                    yield struct.pack(f"<{count}h", *samples)
+
+            self._upload(target, audioId, rate, chunks())
+
     def loadRaw(self, target, audioId, pcmData, sampleRate=44100):
-        b64_data = base64.b64encode(pcmData).decode('ascii')
-        
-        chunk_size = 40000
-        for i in range(0, len(b64_data), chunk_size):
-            chunk = b64_data[i:i + chunk_size]
-            if i == 0:
-                self.mc._send(f"audio.load({target},{audioId},{sampleRate},{chunk})")
-            else:
-                self.mc._send(f"audio.stream({target},{audioId},{sampleRate},{chunk})")
-            time.sleep(0.02)
-        
-        self.mc._send(f"audio.finishLoad({target},{audioId})")
-    
+        data = memoryview(pcmData).cast("B")
+        if not 0 < len(data) <= MAX_PCM or len(data) % 2:
+            raise ValueError("Expected 16-bit mono PCM, non-empty and at most 128 MiB")
+        self._upload(target, audioId, sampleRate,
+                     (data[i:i + 30000] for i in range(0, len(data), 30000)))
+
     def generateTone(self, target, audioId, frequency=440, duration=1.0, sampleRate=44100):
-        numSamples = int(sampleRate * duration)
-        samples = []
-        
-        for i in range(numSamples):
-            t = i / sampleRate
-            value = int(32767 * math.sin(2 * math.pi * frequency * t))
-            samples.append(value)
-        
-        pcmData = struct.pack(f'<{len(samples)}h', *samples)
-        self.loadRaw(target, audioId, pcmData, sampleRate)
-    
+        frames = int(sampleRate * duration)
+        if not 0 < 2 * frames <= MAX_PCM or not math.isfinite(frequency):
+            raise ValueError("Invalid tone size or frequency")
+
+        def chunks():
+            for first in range(0, frames, 15000):
+                end = min(first + 15000, frames)
+                samples = (int(32767 * math.sin(2 * math.pi * frequency * (i / sampleRate)))
+                           for i in range(first, end))
+                yield struct.pack(f"<{end - first}h", *samples)
+
+        self._upload(target, audioId, sampleRate, chunks())
+
     def play(self, target, audioId, volume=1.0, loop=False):
         loopStr = "true" if loop else "false"
         self.mc._send(f"audio.play({target},{audioId},{volume},{loopStr})")
-    
+
     def play3d(self, target, audioId, x, y, z, volume=1.0, rolloff=1.0, loop=False, dimension="", offset=0.0):
         loopStr = "true" if loop else "false"
         self.mc._send(f"audio.play3d({target},{audioId},{x},{y},{z},{volume},{rolloff},{loopStr},{dimension},{offset})")
-    
+
     def playAt(self, audioId, x, y, z, radius=32, volume=1.0):
         self.mc._send(f"audio.playAt({audioId},{x},{y},{z},{radius},{volume})")
-    
+
     def pause(self, target, audioId):
         self.mc._send(f"audio.pause({target},{audioId})")
-    
+
     def stop(self, target, audioId):
         self.mc._send(f"audio.stop({target},{audioId})")
-    
+
     def unload(self, target, audioId):
         self.mc._send(f"audio.unload({target},{audioId})")
-    
+
     def setVolume(self, target, audioId, volume):
         """(0.0 - 1.0)"""
         self.mc._send(f"audio.volume({target},{audioId},{volume})")
-    
+
     def setPosition(self, target, audioId, x, y, z):
         self.mc._send(f"audio.position({target},{audioId},{x},{y},{z})")
 
@@ -172,22 +207,22 @@ class PlayerPos(Vec3):
 
     def __repr__(self):
         return f"PlayerPos(x={self.x:.1f}, y={self.y:.1f}, z={self.z:.1f}, yaw={self.yaw:.1f}, pitch={self.pitch:.1f})"
-    
+
     def forward(self, distance=1.0):
         yaw_rad = math.radians(self.yaw)
         pitch_rad = math.radians(self.pitch)
-        
+
         vx = -math.sin(yaw_rad) * math.cos(pitch_rad)
         vy = -math.sin(pitch_rad)
         vz = math.cos(yaw_rad) * math.cos(pitch_rad)
-        
+
         return Vec3(self.x + vx * distance, self.y + vy * distance, self.z + vz * distance)
 
 class ChatPost:
     def __init__(self, name, message):
         self.name = name
         self.message = message
-    
+
     def __repr__(self):
         return f"[{self.name}]: {self.message}"
 
@@ -205,6 +240,7 @@ class Minecraft:
     def __init__(self, host="localhost", port=4711):
         self.host = host
         self.port = port
+        self._lock = threading.RLock()
         self.socket = None
         self.file_reader = None
         self.connected = False
@@ -212,54 +248,76 @@ class Minecraft:
         self.audio = AudioManager(self)
         self.io = IOManager(self)
 
+    def __enter__(self):
+        if not self.connected:
+            raise ConnectionError("Bridge unavailable")
+        return self
+
+    def __exit__(self, *exc_info):
+        self.close()
+
+    @_serialized
+    def close(self):
+        self.connected = False
+        self._binary_frames = None
+        reader, sock = self.file_reader, self.socket
+        self.file_reader = self.socket = None
+        for resource in (reader, sock):
+            if resource is not None:
+                try:
+                    resource.close()
+                except OSError:
+                    pass
+
+    @_serialized
     def _connect(self):
+        self.close()
         try:
-            if self.socket:
-                try: self.socket.close()
-                except: pass
-            
-            self.socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self.socket.settimeout(5) 
+            family = socket.AF_INET6 if ":" in self.host else socket.AF_INET
+            self.socket = socket.socket(family, socket.SOCK_STREAM)
+            self.socket.settimeout(5)
             self.socket.connect((self.host, self.port))
-            
-            self.file_reader = self.socket.makefile('r', encoding='utf-8')
+            self.file_reader = self.socket.makefile("r", encoding="utf-8")
             self.connected = True
-            print(f"[MCAPI] Connected ({self.host}:{self.port}).")
             return True
-        except (ConnectionRefusedError, socket.timeout):
-            print("[MCAPI] Lost connection.Retry...")
-            self.connected = False
+        except (OSError, UnicodeError):
+            self.close()
             return False
 
+    @_serialized
     def _send(self, cmd):
+        if "\n" in cmd or "\r" in cmd:
+            raise ValueError("A bridge command must fit on one line")
+        if not self.connected and not self._connect():
+            raise ConnectionError("Bridge unavailable")
         try:
-            if not self.connected:
-                if not self._connect(): return
-
             self.socket.sendall((cmd + "\n").encode("utf-8"))
-        except (BrokenPipeError, ConnectionResetError, socket.timeout, OSError):
-            print("[MCAPI] Lost connection.Retry...")
-            if self._connect():
-                try:
-                    self.socket.sendall((cmd + "\n").encode("utf-8"))
-                except:
-                    print("[MCAPI] Retry failed.")
+        except OSError:
+            # A partial write may have changed the world. Never replay it blindly.
+            self.close()
+            raise
 
+    def _readline(self):
+        line = self.file_reader.readline(8 * 1024 * 1024 + 1)
+        if not line.endswith("\n"):
+            raise ConnectionError("Incomplete or oversized bridge response")
+        return line.rstrip("\r\n")
+
+    @_serialized
     def _recv(self):
-        if not self.connected: return ""
-        try:
-            line = self.file_reader.readline()
-            if not line:
-                print("[MCAPI] Retry.")
-                self.connected = False
-                for i in range(3):
-                    time.sleep(1)
-                    if self._connect():
-                        return self._recv()
-                return ""
-            return line.strip()
-        except (socket.timeout, OSError):
+        if not self.connected:
             return ""
+        try:
+            return self._readline()
+        except (OSError, UnicodeError):
+            # The reply belongs to this connection. A new socket has no request to answer.
+            self.close()
+            return ""
+
+    @_serialized
+    def _query(self, cmd):
+        self._send(cmd)
+        return self._recv()
 
     def postToChat(self, msg):
         self._send(f"chat.post({msg})")
@@ -274,13 +332,18 @@ class Minecraft:
         else:
             self._send(f"world.setBlock({int(x)},{int(y)},{int(z)},{block_id})")
 
+    @_serialized
     def spawnEntity(self, x, y, z, entity_id, yaw=0.0, pitch=0.0, dimension=None):
         if dimension:
             self._send(f"world.spawnEntity({x},{y},{z},{entity_id},{yaw},{pitch},{dimension})")
         else:
             self._send(f"world.spawnEntity({x},{y},{z},{entity_id},{yaw},{pitch})")
-            
-        return int(self._recv())
+
+        response = self._recv()
+        try:
+            return int(response)
+        except ValueError:
+            return -1
 
     def spawnParticle(self, x, y, z, particle_id, count=10, dx=0.0, dy=0.0, dz=0.0, speed=0.0, dimension=None):
         cmd = f"{x},{y},{z},{particle_id},{count},{dx},{dy},{dz},{speed}"
@@ -291,29 +354,22 @@ class Minecraft:
     def setEntityVelocity(self, entity_id, vx, vy, vz):
         self._send(f"entity.setVelocity({entity_id},{vx},{vy},{vz})")
 
-    def getDirectionVector(self,target=""):
+    def getDirectionVector(self, target=""):
         pos = self.getPlayerPos(target=target)
-        
-        self._send("player.getPos()")
-        data = self._recv().split(",")
-        if len(data) < 5: return Vec3(0,0,1)
-        
-        yaw = float(data[3])
-        pitch = float(data[4])
-        
-        yaw_rad = math.radians(yaw)
-        pitch_rad = math.radians(pitch)
-        
+        yaw_rad = math.radians(pos.yaw)
+        pitch_rad = math.radians(pos.pitch)
+
         vx = -math.sin(yaw_rad) * math.cos(pitch_rad)
         vy = -math.sin(pitch_rad)
         vz = math.cos(yaw_rad) * math.cos(pitch_rad)
-        
+
         return Vec3(vx, vy, vz)
 
     def setEntityNoGravity(self, entity_id, enable=True):
         val = "true" if enable else "false"
         self._send(f"entity.setNoGravity({entity_id},{val})")
 
+    @_serialized
     def getPlayerPos(self, target=""):
         self._send(f"player.getPos({target})")
         data = self._recv()
@@ -327,6 +383,7 @@ class Minecraft:
             )
         return PlayerPos(0,0,0,0,0)
 
+    @_serialized
     def getOnlinePlayers(self):
         self._send("world.getPlayers()")
         d = self._recv()
@@ -338,11 +395,13 @@ class Minecraft:
                 players.append({"name": parts[0], "id": int(parts[1])})
         return players
 
+    @_serialized
     def getPlayerDetails(self, target=""):
         self._send(f"player.getDetails({target})")
         d = self._recv()
-        if not d or "Error" in d: return None
+        if not d or d.startswith("Error:"): return None
         p = d.split(",")
+        if len(p) != 8: return None
         # Name,ID,Mode,HP,MaxHP,Food,HeldItem,Count
         return {
             "name": p[0],
@@ -368,13 +427,14 @@ class Minecraft:
             if p['id'] == entity_id:
                 return p['name']
         return None
-    
+
+    @_serialized
     def getInventory(self, target=""):
         self._send(f"player.getInventory({target})")
         d = self._recv()
-        
+
         if not d or "EMPTY" in d or "ERROR" in d: return []
-        
+
         items = []
         for item_str in d.split("|"):
             parts = item_str.split(":")
@@ -416,6 +476,7 @@ class Minecraft:
     def teleportEntity(self, entity_id, x, y, z):
         self._send(f"entity.teleport({entity_id},{x},{y},{z})")
 
+    @_serialized
     def pollBlockHits(self):
         self._send("events.block.hits()")
         d = self._recv()
@@ -425,11 +486,12 @@ class Minecraft:
             p = item.split(",")
             if len(p) >= 6:
                 hits.append(BlockHit(
-                    int(p[0]), int(p[1]), int(p[2]), 
+                    int(p[0]), int(p[1]), int(p[2]),
                     int(p[3]), int(p[4]), int(p[5])
                 ))
         return hits
-    
+
+    @_serialized
     def pollChatPosts(self):
         """
         [ChatPost(name='Steve', message='Hello'), ...]
@@ -438,7 +500,7 @@ class Minecraft:
         data = self._recv()
         posts = []
         if not data: return posts
-        
+
         for item in data.split("|"):
             parts = item.split(",", 1)
             if len(parts) == 2:
@@ -462,12 +524,14 @@ class Minecraft:
         val = "true" if enable else "false"
         self._send(f"player.setGod({target},{val})")
 
+    @_serialized
     def getBlock(self, x, y, z, dimension=None):
         cmd = f"world.getBlock({int(x)},{int(y)},{int(z)})"
         if dimension: cmd = f"world.getBlock({int(x)},{int(y)},{int(z)},{dimension})"
         self._send(cmd)
         return self._recv()
 
+    @_serialized
     def getEntities(self, x, y, z, radius=10, dimension=None):
         """
         [{'id': 123, 'type': 'zombie', 'pos': Vec3}, ...]
@@ -477,7 +541,7 @@ class Minecraft:
         self._send(cmd)
         data = self._recv()
         if not data: return []
-        
+
         entities = []
         for item in data.split("|"):
             # ID,Type,X,Y,Z
@@ -495,31 +559,86 @@ class Minecraft:
         l2 = line2.replace(",", "，")
         l3 = line3.replace(",", "，")
         l4 = line4.replace(",", "，")
-        
-        cmd = f"world.setSign({int(x)},{int(y)},{int(z)},{l1},{l2},{l3},{l4})"
+
+        cmd = f"world.setSign({int(x)},{int(y)},{int(z)},{l1},{l2},{l3},{l4}"
         if dimension: cmd += f",{dimension}"
-        self._send(cmd)
+        self._send(cmd + ")")
 
     def lookAt(self, target, x, y, z):
         self._send(f"player.lookAt({target},{x},{y},{z})")
-        
+
     def setEntityNbt(self, entity_id, nbt_string):
         self._send(f"entity.setNbt({entity_id},{nbt_string})")
 
     def setBlockNbt(self, x, y, z, nbt_string, dimension=None):
-        cmd = f"block.setNbt({int(x)},{int(y)},{int(z)},{nbt_string})"
+        cmd = f"block.setNbt({int(x)},{int(y)},{int(z)},{nbt_string}"
         if dimension: cmd += f",{dimension}"
-        self._send(cmd)
+        self._send(cmd + ")")
 
-    def updateScreen(self, screen_id, image_data):
-        self._send(f"screen.update(@a,{screen_id},{image_data})")
+    def updateScreen(self, screen_id, image_data, target="@a"):
+        self._send(f"screen.update({target},{screen_id},{image_data})")
 
+    @_serialized
+    def supportsScreenFrames(self):
+        """Negotiate once per connection, including with text-only servers."""
+        if not self.connected and not self._connect():
+            return False
+        if self._binary_frames is not None:
+            return self._binary_frames
+        # Older versions ignore unknown commands. The existing query acts as a
+        # barrier so the probe doesn't wait for a timeout or consume a later reply.
+        try:
+            self.socket.sendall(b"bridge.features()\nworld.getPlayers()\n")
+            first = self._readline()
+            features = first.split()
+            if first.startswith("MCAPIBridge/"):
+                self._readline()
+                self._binary_frames = "screen.frame" in features
+            else:
+                self._binary_frames = False
+            return self._binary_frames
+        except (OSError, UnicodeError):
+            self.close()
+            raise
+
+    @_serialized
+    def updateScreenBytes(self, screen_id, image_data, target="@a"):
+        """Send an encoded JPEG/PNG. Older bridges automatically receive Base64."""
+        if not isinstance(target, str) or len(target.encode("utf-16-le")) > 128 or re.search(r"[\r\n,()]", target):
+            raise ValueError("Invalid screen target")
+        screen_id = int(screen_id)
+        if not -(2 ** 31) <= screen_id < 2 ** 31:
+            raise ValueError("screen_id must fit a signed 32-bit integer")
+        if not isinstance(image_data, (bytes, bytearray, memoryview)):
+            raise TypeError("image_data must contain encoded JPEG or PNG bytes")
+        if not 0 < memoryview(image_data).nbytes <= MAX_IMAGE:
+            raise ValueError("Encoded frame must be between 1 byte and 16 MiB")
+        data = bytes(image_data)
+        for attempt in range(2):
+            try:
+                if not self.supportsScreenFrames():
+                    if not self.connected:
+                        raise ConnectionError("Bridge unavailable")
+                    self.updateScreen(screen_id, base64.b64encode(data).decode("ascii"), target)
+                    return
+                header = f"screen.frame({target},{screen_id},{len(data)})\n".encode("utf-8")
+                self.socket.sendall(header + data)
+                return
+            except PermissionError:
+                raise
+            except OSError:
+                # Never resume a partial image on a new connection.
+                self.close()
+                if attempt or not self._connect():
+                    raise
+
+    @_serialized
     def getScreenLocations(self, screen_id):
         self._send(f"screen.getPos({screen_id})")
         resp = self._recv()
-        
+
         if not resp or "ERROR" in resp: return []
-        
+
         locations = []
         try:
             # Format: x,y,z,dim|x,y,z,dim
@@ -530,17 +649,21 @@ class Minecraft:
                 elif len(c) == 3:
                     # Backward compatibility
                     locations.append(ScreenLocation(float(c[0]), float(c[1]), float(c[2])))
-        except: pass
-        
+        except (ValueError, IndexError): pass
+
         return locations
 
     def registerScreen(self, screen_id, x, y, z, dimension=""):
         self._send(f"screen.register({screen_id},{x},{y},{z},{dimension})")
-        
+
     def createScreenWall(self, start_x, start_y, start_z, width, height, axis='x', screen_id=1, dimension=""):
-        print(f"Building {width}x{height} screen (ID {screen_id})...")
+        if (axis not in ("x", "z") or not isinstance(width, int) or not isinstance(height, int)
+                or min(width, height) < 1 or width * height > 2000):
+            raise ValueError("Use axis x or z and a rectangular wall of 1–2000 blocks")
+        if not isinstance(screen_id, int) or not -(2 ** 31) <= screen_id < 2 ** 31:
+            raise ValueError("screen_id must fit a signed 32-bit integer")
         facing = 'south' if axis == 'x' else 'east'
-        
+
         for gy in range(height):
             for gx in range(width):
                 y = start_y + gy
@@ -550,16 +673,14 @@ class Minecraft:
                 else:
                     x = start_x
                     z = start_z + (width - 1 - gx)
-                
-                self.setBlock(x, y, z, f"mcapibridge:screen[facing={facing}]")
+
+                self.setBlock(x, y, z, f"mcapibridge:screen[facing={facing}]", dimension)
                 nbt = f'{{ScreenId:{screen_id},W:{width},H:{height},GX:{gx},GY:{gy}}}'
-                self.setBlockNbt(x, y, z, nbt)
-        
+                self.setBlockNbt(x, y, z, nbt, dimension)
+
         if axis == 'x':
             cx, cy, cz = start_x + width / 2.0, start_y + height / 2.0, start_z + 0.5 + 0.5
         else:
             cx, cy, cz = start_x + 0.5 + 0.5, start_y + height / 2.0, start_z + width / 2.0
-            
+
         self.registerScreen(screen_id, cx, cy, cz, dimension)
-        print(f"Screen registered at ({cx:.1f}, {cy:.1f}, {cz:.1f}) in {dimension}")
-        print(f"Screen registered at ({cx:.1f}, {cy:.1f}, {cz:.1f})")

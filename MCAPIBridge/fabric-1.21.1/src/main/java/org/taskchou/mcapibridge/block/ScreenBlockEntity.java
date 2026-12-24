@@ -39,6 +39,11 @@ public class ScreenBlockEntity extends BlockEntity {
         height = Math.max(1, nbt.getInt("H"));
         gridX = nbt.getInt("GX");
         gridY = nbt.getInt("GY");
+        if ((long)width * height > 2000 || width < 1 || height < 1 || gridX < 0 || gridY < 0
+                || gridX >= width || gridY >= height) {
+            width = height = 1;
+            gridX = gridY = 0;
+        }
     }
 
     @Override

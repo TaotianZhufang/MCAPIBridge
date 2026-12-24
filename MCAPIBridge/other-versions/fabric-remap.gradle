@@ -1,0 +1,15 @@
+plugins {
+    id 'net.fabricmc.fabric-loom-remap' version '1.20.2'
+}
+apply from: 'other-versions/common.gradle'
+def t = gradle.port
+dependencies {
+    minecraft "com.mojang:minecraft:$t.mc"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:$fabricLoader"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:$t.fabric"
+}
+loom {
+    if (needsPixelAccess) accessWidenerPath = file(pixelWidener)
+    runs.configureEach { runDir = "run/$t.target" }
+}

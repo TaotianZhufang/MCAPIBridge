@@ -1,0 +1,4 @@
+accessWidener v2 named
+accessible field com/mojang/blaze3d/platform/NativeImage pixels J
+accessible method net/minecraft/client/renderer/blockentity/BlockEntityRenderers register (Lnet/minecraft/world/level/block/entity/BlockEntityType;Lnet/minecraft/client/renderer/blockentity/BlockEntityRendererProvider;)V
+accessible field net/minecraft/client/renderer/texture/TextureManager byPath Ljava/util/Map;

@@ -1,0 +1,13 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.20.2'
+}
+apply from: 'other-versions/common.gradle'
+def t = gradle.port
+dependencies {
+    minecraft "com.mojang:minecraft:$t.mc"
+    implementation "net.fabricmc:fabric-loader:$fabricLoader"
+    implementation "net.fabricmc.fabric-api:fabric-api:$t.fabric"
+}
+loom {
+    runs.configureEach { runDir = "run/$t.target" }
+}

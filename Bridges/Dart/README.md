@@ -1,6 +1,8 @@
 # MCAPIBridge Dart Library
 
-MCAPIBridge is a mod for Minecraft loaded with Fabric. This library offers ways to connect Minecraft with this mod in Dart/Flutter.
+#### English | [简体中文](README_zh_CN.md) | [繁體中文（香港）](README_zh_HK.md) | [繁體中文（台灣）](README_zh_TW.md) | [日本語](README_ja_JP.md) | [한국어](README_ko_KR.md)
+
+MCAPIBridge is a mod for Minecraft loaded with Fabric or Forge. This library offers ways to connect Minecraft with this mod in Dart/Flutter.
 
 [![pub package](https://img.shields.io/pub/v/mcapibridge.svg)](https://pub.dev/packages/mcapibridge)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
@@ -26,23 +28,25 @@ MCAPIBridge is a mod for Minecraft loaded with Fabric. This library offers ways 
 | Windows  | ✅        |
 | Web      | ❌        |
 
-> Web is not supported because the library uses TCP sockets (`dart:io`), 
+> Web is not supported because the library uses TCP sockets (`dart:io`),
 > which are not available in web browsers.
 
 ## Getting Started
 
 ### Prerequisites
 
-1. Minecraft with the **MCAPIBridge Fabric mod** installed
+1. Minecraft with the **MCAPIBridge Fabric or Forge mod** installed
 2. The mod's TCP server running (default port: 4711)
 
 ### Installation
+
+This guide covers version `1.0.5`. The following dependency selects the stable package from [pub.dev](https://pub.dev/packages/mcapibridge).
 
 Add this to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  mcapibridge: ^1.0.4
+  mcapibridge: ^1.0.5
 ```
 
 Then run:
@@ -101,6 +105,7 @@ final mc = await Minecraft.connect(
   port: 4711,            // Server port
   timeout: Duration(seconds: 5),
 );
+print(mc.connected);
 ```
 
 ##### `mc.reconnect({timeout})`
@@ -179,6 +184,7 @@ Spawn an entity at the specified position.
 
 ```dart
 final zombieId = await mc.spawnEntity(0, 80, 0, 'zombie');
+print(zombieId);
 ```
 
 ##### `mc.spawnParticle(x, y, z, particleId, {count, dx, dy, dz, speed, dimension})`
@@ -284,6 +290,7 @@ Get normalized direction vector based on player rotation.
 
 ```dart
 final dir = await mc.getDirectionVector();
+print(dir);
 // Useful for shooting projectiles
 ```
 
@@ -325,6 +332,7 @@ Get player's entity ID by name.
 
 ```dart
 final id = await mc.getPlayerEntityId('Steve');
+print(id);
 ```
 
 ##### `mc.getPlayerName(entityId)`
@@ -333,6 +341,7 @@ Get player's name by entity ID.
 
 ```dart
 final name = await mc.getPlayerName(123);
+print(name);
 ```
 
 ##### `mc.getInventory([target])`
@@ -357,7 +366,7 @@ for (final item in inv) {
 Set player's health.
 
 ```dart
-mc.setHealth('@s', 20.0);
+mc.setHealth('Steve', 20.0);
 ```
 
 ##### `mc.setFood(target, amount)`
@@ -365,7 +374,7 @@ mc.setHealth('@s', 20.0);
 Set player's food level (0-20).
 
 ```dart
-mc.setFood('@s', 20);
+mc.setFood('Steve', 20);
 ```
 
 ##### `mc.giveEffect(target, effectName, {durationSec, amplifier})`
@@ -373,8 +382,8 @@ mc.setFood('@s', 20);
 Apply an effect to the player.
 
 ```dart
-mc.giveEffect('@s', 'speed', durationSec: 60, amplifier: 2);
-mc.giveEffect('@s', 'night_vision', durationSec: 300);
+mc.giveEffect('Steve', 'speed', durationSec: 60, amplifier: 2);
+mc.giveEffect('Steve', 'night_vision', durationSec: 300);
 ```
 
 ##### `mc.setFlying(target, {allowFlight, isFlying})`
@@ -382,7 +391,7 @@ mc.giveEffect('@s', 'night_vision', durationSec: 300);
 Enable flight in survival mode.
 
 ```dart
-mc.setFlying('@s', allowFlight: true, isFlying: true);
+mc.setFlying('Steve', allowFlight: true, isFlying: true);
 ```
 
 ##### `mc.setFlySpeed(target, {speed})`
@@ -390,7 +399,7 @@ mc.setFlying('@s', allowFlight: true, isFlying: true);
 Set flight speed (default 0.05).
 
 ```dart
-mc.setFlySpeed('@s', speed: 0.1);
+mc.setFlySpeed('Steve', speed: 0.1);
 ```
 
 ##### `mc.setWalkSpeed(target, {speed})`
@@ -398,7 +407,7 @@ mc.setFlySpeed('@s', speed: 0.1);
 Set walk speed (default 0.1).
 
 ```dart
-mc.setWalkSpeed('@s', speed: 0.2);
+mc.setWalkSpeed('Steve', speed: 0.2);
 ```
 
 ##### `mc.setGodMode(target, {enable})`
@@ -406,7 +415,7 @@ mc.setWalkSpeed('@s', speed: 0.2);
 Enable invulnerability.
 
 ```dart
-mc.setGodMode('@s', enable: true);
+mc.setGodMode('Steve', enable: true);
 ```
 
 ##### `mc.lookAt(target, x, y, z)`
@@ -414,7 +423,7 @@ mc.setGodMode('@s', enable: true);
 Force player to look at coordinates.
 
 ```dart
-mc.lookAt('@s', 0, 100, 0); // Look up at sky
+mc.lookAt('Steve', 0, 100, 0); // Look up at sky
 ```
 
 ---
@@ -425,14 +434,16 @@ mc.lookAt('@s', 0, 100, 0); // Look up at sky
 
 Give item to player.
 
-- **target**: String player name or selector.
+- **target**: Player name or entity ID as a string.
 - **itemId**: String item ID (e.g., `"diamond"`, `"minecraft:diamond_sword"`).
 - **count**: Int count (default 1).
 
 ```dart
-mc.give('@s', 'diamond', count: 64);
+mc.give('Steve', 'diamond', count: 64);
 mc.give('Steve', 'diamond_sword');
-mc.give('@a', 'golden_apple', count: 16);
+for (final player in await mc.getOnlinePlayers()) {
+  mc.give(player['name'] as String, 'golden_apple', count: 16);
+}
 ```
 
 ##### `mc.clearInventory(target, [itemId])`
@@ -440,8 +451,8 @@ mc.give('@a', 'golden_apple', count: 16);
 Clear player's inventory.
 
 ```dart
-mc.clearInventory('@s');           // Clear all
-mc.clearInventory('@s', 'dirt');   // Clear only dirt
+mc.clearInventory('Steve');           // Clear all
+mc.clearInventory('Steve', 'dirt');   // Clear only dirt
 ```
 
 ---
@@ -498,9 +509,25 @@ Update screen block content.
 
 - **screenId**: Int screen ID.
 - **base64Data**: String Base64 encoded image (JPG/PNG).
+- **target**　Player name or `'@a'` for all players.
 
 ```dart
 mc.updateScreen(1, base64ImageData);
+```
+
+##### `mc.supportsScreenFrames()`
+
+Returns `Future<bool>` indicating whether binary frames are supported.
+
+##### `mc.updateScreenBytes(screenId, image, [target])`
+
+Send encoded JPEG or PNG data with automatic Base64 fallback. Import `dart:io` to read a local file with `File`.
+
+- **image**　A `Uint8List` of up to 16 MiB and 4096 pixels per side.
+- **target**　A player name or `'@a'` for all players.
+
+```dart
+await mc.updateScreenBytes(1, await File('picture.jpg').readAsBytes());
 ```
 
 ##### `mc.getScreenLocations(screenId)`
@@ -667,7 +694,7 @@ mc.audio.playOnScreen('ui_sound', 1, volume: 1.0);
 Synchronize audio playback progress.
 
 ```dart
-mc.audio.syncProgress('bgm', 30.5); // Jump to 30.5 seconds
+mc.audio.syncProgress('bgm', 30.5); // Sync the server timer to 30.5 seconds
 ```
 
 ---
@@ -683,20 +710,32 @@ Send signal to an IO block (Input Mode).
 - **value**: `int` (0-15) or `bool` (true=15, false=0).
 
 ```dart
-mc.io.write(1, 15);      // Full power
-mc.io.write(1, true);    // Same as 15
-mc.io.write(1, false);   // Power off
+await mc.io.write(1, 15);      // Full power
+await mc.io.write(1, true);    // Same as 15
+await mc.io.write(1, false);   // Power off
 ```
 
 ##### `mc.io.read(channelId)`
 
 Read signal strength from an IO block (Output Mode).
 
-- **Returns**: `F'uture<int>` (0-15).
+- **Returns**: `Future<int>` (0-15).
 
 ```dart
 final power = await mc.io.read(1);
 print('Signal strength: $power');
+```
+
+##### `mc.io.pollUpdates()`
+
+Read IO changes without consuming block clicks. Requires MCAPIBridge Beta-1.0.2 or later.
+
+- **Returns**　A `Future<List<({int channelId, int power})>>` with changes since the previous call.
+
+```dart
+for (final event in await mc.io.pollUpdates()) {
+  print('${event.channelId} → ${event.power}');
+}
 ```
 
 ##### `mc.io.isHigh(channelId, {threshold})`
@@ -726,8 +765,8 @@ Configure an IO block.
 - **mode**: `bool`, `'in'`/`'input'`, or `'out'`/`'output'`.
 
 ```dart
-mc.io.config(0, 80, 0, 1, 'output');  // MC redstone → Dart
-mc.io.config(0, 80, 1, 2, 'input');   // Dart → MC redstone
+await mc.io.config(0, 80, 0, 1, 'output');  // MC redstone → Dart
+await mc.io.config(0, 80, 1, 2, 'input');   // Dart → MC redstone
 ```
 
 ---
@@ -810,6 +849,7 @@ Thrown when connection fails.
 ```dart
 try {
   final mc = await Minecraft.connect(host: 'localhost');
+  await mc.disconnect();
 } on MCConnectionException catch (e) {
   print('Failed to connect: ${e.message}');
 }
@@ -878,6 +918,8 @@ void buildDome(Minecraft mc, int cx, int cy, int cz, int radius) {
 ### Redstone Control
 
 ```dart
+import 'package:mcapibridge/mcapibridge.dart';
+
 // Toggle a light every second
 void main() async {
   final mc = await Minecraft.connect();
@@ -905,4 +947,3 @@ Contributions are welcome! Please open an issue or submit a pull request.
 ### License
 
 This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
-```

@@ -1,16 +1,18 @@
-﻿# MCAPIBridge C# Library
+# MCAPIBridge C# Library
 
-MCAPIBridge is a mod for Minecraft loaded with Fabric. This library offers ways to connect Minecraft with this mod in C#.
+#### English | [简体中文](README_zh_CN.MD) | [繁體中文（香港）](README_zh_HK.MD) | [繁體中文（台灣）](README_zh_TW.MD) | [日本語](README_ja_JP.MD) | [한국어](README_ko_KR.MD)
+
+MCAPIBridge is a mod for Minecraft loaded with Fabric or Forge. This library offers ways to connect Minecraft with this mod in C#.
 
 ## QuickStart
 
 ### Install
 Ensure your mod loaded.
 
-**Please ensure you are using the latest library. Now version is 0.1.3.**
+**Please ensure you are using the latest library. This guide covers version 0.1.4.**
 
 Use NuGet to install this.
-```
+```sh
 dotnet add package MCAPIBridge
 ```
 
@@ -39,13 +41,14 @@ using (var mc = new MinecraftClient())
 
 ```csharp
 // Connect to default localhost:4711
-var mc = new MinecraftClient();
+var local = new MinecraftClient();
 
 // Connect to custom host and port
-var mc = new MinecraftClient("192.168.1.100", 4711);
+var remote = new MinecraftClient("192.168.1.100", 4711);
 
 // Don't forget to dispose when done
-mc.Dispose();
+local.Dispose();
+remote.Dispose();
 
 // Or use 'using' statement (recommended)
 using (var mc = new MinecraftClient())
@@ -143,7 +146,7 @@ Enables or disables gravity for an entity.
 *   **enable**: Bool. Default true.
 
 ##### `MinecraftClient.SetEntityNbt(entityId, nbtString)`
-Modifies the NBT data of an entity directly using JSON format.
+Modifies the NBT data of an entity directly using SNBT format.
 *   **entityId**: Int Entity ID.
 *   **nbtString**: Valid SNBT string (e.g., `"{NoAI:1b, Glowing:1b}"`).
 *   *Note*: Useful for setting attributes like Scale in 1.20.6 (`{Attributes:[{Name:"generic.scale",Base:2.0d}]}`).
@@ -287,8 +290,21 @@ Get player message events.
 
 ##### `MinecraftClient.UpdateScreen(screenId, imageData)`
 Update the content of a Custom Screen block.
-*   **screenId**: Int ID of the target screen (configured in-game via Stick).
+*   **screenId**: Int ID of the target screen (configured in-game by right-clicking a screen).
 *   **imageData**: String Base64 encoded image data (JPG/PNG).
+
+##### `MinecraftClient.SupportsScreenFrames()`
+Return `true` if the current connection accepts binary frames.
+
+##### `MinecraftClient.UpdateScreenBytes(screenId, imageData, target = "@a")`
+Send JPG or PNG bytes, with automatic Base64 fallback.
+*   **screenId**　Screen ID configured in the game.
+*   **imageData**　A `byte[]` containing the encoded image, up to 16 MiB and 4096 pixels per side.
+*   **target**　Player name or `"@a"` for all players.
+
+```csharp
+mc.UpdateScreenBytes(1, System.IO.File.ReadAllBytes("picture.jpg"));
+```
 
 ##### `MinecraftClient.GetScreenLocations(screenId)`
 Get world coordinates for all screen blocks with the specified ID.
@@ -428,6 +444,10 @@ Send a signal to an IO block (Input Mode).
 Read the current signal strength from an IO block (Output Mode).
 *   **channelId**: Int ID of the target IO channel.
 *   **return**: Int signal strength (0-15).
+
+##### `IOManager.PollUpdates()`
+Read IO changes without consuming block clicks. Requires MCAPIBridge Beta-1.0.2 or later.
+*   **return**　A list of `(int ChannelId, int Power)` pairs since the previous call.
 
 ##### `IOManager.IsHigh(channelId, threshold)`
 Check if the signal on a channel is considered "High".

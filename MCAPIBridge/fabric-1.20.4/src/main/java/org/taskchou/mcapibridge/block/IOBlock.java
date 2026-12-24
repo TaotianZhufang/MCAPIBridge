@@ -76,8 +76,9 @@ public class IOBlock extends BlockWithEntity {
                 if (received != be.power) {
                     be.power = received;
                     be.markDirty();
+                    world.updateListeners(pos, state, state, 3);
 
-                    String event = String.format("io.update,%d,%d", be.channelId, received);
+                    String event = String.format(java.util.Locale.ROOT, "io.update,%d,%d", be.channelId, received);
                     Mcapibridge.broadcastEvent(event);
                 }
             }
@@ -104,12 +105,16 @@ public class IOBlock extends BlockWithEntity {
             IODataState data = IODataState.getServerState(world.getServer());
             data.removeBlock(be.channelId, GlobalPos.create(world.getRegistryKey(), pos));
 
+            boolean changed = world.getBlockState(pos).get(OUTPUT_MODE) != mode;
             be.channelId = id;
             be.isOutputMode = mode;
-            be.markDirty();
-
-            BlockState newState = world.getBlockState(pos).with(OUTPUT_MODE, mode);
+            if (changed) be.power = 0;
+            BlockState old = world.getBlockState(pos);
+            BlockState newState = old.with(OUTPUT_MODE, mode);
             world.setBlockState(pos, newState);
+            if (mode) be.power = world.getReceivedRedstonePower(pos);
+            be.markDirty();
+            world.updateListeners(pos, old, newState, 3);
 
             data.addBlock(id, GlobalPos.create(world.getRegistryKey(), pos));
 
